@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import threading
 import time
@@ -244,11 +245,64 @@ def world_bank_economics(iso3: str) -> dict:
     return {key: [] for key in WB_INDICATORS} | dict(wb_pool.map(indicator, wanted.items()))
 
 
+def policy_rates() -> dict:
+    """Latest central bank policy rates from the BIS, keyed by BIS area code."""
+    start = f"{time.gmtime().tm_year - 3}-01-01"
+    raw = http_get(
+        f"https://stats.bis.org/api/v1/data/WS_CBPOL/D.?startPeriod={start}&format=csv&detail=dataonly",
+        timeout=60,
+    ).decode("utf-8", errors="replace")
+    by_area: dict[str, list[tuple[str, float]]] = {}
+    for line in raw.splitlines()[1:]:
+        parts = line.split(",")
+        if len(parts) < 4 or not parts[3]:
+            continue
+        try:
+            value = float(parts[3])
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            by_area.setdefault(parts[1], []).append((parts[2], value))
+
+    out = {}
+    for area, obs in by_area.items():
+        obs.sort()
+        as_of, rate = obs[-1]
+        changed, previous = None, None
+        for i in range(len(obs) - 1, 0, -1):
+            if obs[i][1] != obs[i - 1][1]:
+                changed, previous = obs[i][0], obs[i - 1][1]
+                break
+        monthly: dict[str, float] = {}
+        for day, value in obs:
+            monthly[day[:7]] = value
+        out[area] = {
+            "rate": rate,
+            "as_of": as_of,
+            "changed": changed,
+            "previous": previous,
+            "since": obs[0][0],
+            "history": [{"month": m, "rate": v} for m, v in monthly.items()],
+        }
+    return {"source": "BIS central bank policy rates", "areas": out}
+
+
 BRIEFING_TTL = 1200
 briefings: dict[str, tuple[float, str]] = {}
 
 
 class Handler(SimpleHTTPRequestHandler):
+    # Browsers refuse ES modules with the wrong MIME type, and Windows' registry
+    # can report odd values for these extensions.
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".js": "text/javascript",
+        ".mjs": "text/javascript",
+        ".css": "text/css",
+        ".json": "application/json",
+        ".geojson": "application/geo+json",
+    }
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(PUBLIC), **kwargs)
 
@@ -337,6 +391,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if len(iso3) != 3:
                     return self.send_json({"error": "iso3 is required"}, 400)
                 return self.send_json(economics(iso3))
+            if url.path == "/api/rates":
+                return self.send_json(cache.get("rates", 6 * 3600, policy_rates))
             if url.path == "/api/summary":
                 return self.stream_summary(qs)
             return self.send_json({"error": "not found"}, 404)

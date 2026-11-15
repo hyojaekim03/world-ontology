@@ -1,17 +1,12 @@
 import { COUNTRY_META, STOP_PHRASES, BLOCKED_DEFAULT_NAMES } from "./countries.js";
+import { createWorldMap, RED } from "./map.js";
 
-const RED = "#e5261b";
-const CAP = "#101010";
-const CAP_HOVER = "#2a2a2a";
-const CAP_SELECTED = "#3a0b08";
-const CAP_LINKED = "#26231f";
-const LINK = "176,170,156";
 const LIVE_POLL_MS = 60_000;
 const ARRIVAL_MS = 2_500;
 const FLASH_MS = 6_000;
 const RECENT_S = 2 * 3600;
 const WIRE_SIZE = 5;
-const ZOOM_SELECT_ALTITUDE = 1.15;
+const ZOOM_SELECT = 4.3;
 
 const SECTION_LABELS = {
   politics: "Politics",
@@ -22,25 +17,35 @@ const SECTION_LABELS = {
   tech: "Tech",
 };
 
+// Natural Earth codes that differ from ISO 3166 (used by the central bank data).
+const ISO_FROM_NE = { PSX: "PSE", SDS: "SSD" };
+
+const BANK_SHORT = {
+  USA: "Fed", EUR: "ECB", GBR: "Bank of England", JPN: "Bank of Japan", CHN: "PBoC",
+  IND: "RBI", CHE: "SNB", CAN: "Bank of Canada", AUS: "RBA", DEU: "Bundesbank",
+  FRA: "Banque de France", ITA: "Banca d'Italia", ESP: "Banco de España", KOR: "Bank of Korea",
+  BRA: "Banco Central", MEX: "Banxico", RUS: "Bank of Russia", TUR: "CBRT", ZAF: "SARB",
+  SAU: "SAMA", NZL: "RBNZ", SWE: "Riksbank", NOR: "Norges Bank",
+};
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 const state = {
-  countries: new Map(), // iso -> { iso, name, feature, centroid, ... }
-  features: [],
+  countries: new Map(), // iso -> { iso, name, feature, centroid, bounds, size }
   hovered: null,
   selected: null,
   live: new Map(), // headline id -> item tagged with countries
   recent: new Map(), // iso -> { n, age } for headlines in the last RECENT_S
   flash: new Map(), // iso -> timestamp of a newly arrived headline
+  heat: new Map(), // iso -> last heat value pushed to the map
   arrivals: [],
-  ripples: new Map(), // iso -> ring object (kept stable so animations don't restart)
-  bursts: [],
-  bubbles: [],
   freshIds: new Set(),
-  selectionArcs: [],
+  links: [],
   linked: new Set(),
   highlight: null,
+  banks: new Map(), // iso3 (or "EUR") -> bank record with rate info
+  rates: {},
   newsCache: new Map(),
   activeTab: "all",
 };
@@ -71,11 +76,8 @@ function polygonsOf(geometry) {
   return geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
 }
 
-function centroidOf(feature) {
-  const largest = polygonsOf(feature.geometry).reduce((best, poly) =>
-    ringArea(poly[0]) > ringArea(best[0]) ? poly : best);
-  const [lng, lat] = ringCentroid(largest[0]);
-  return { lat, lng };
+function largestPolygon(feature) {
+  return polygonsOf(feature.geometry).reduce((best, poly) => (ringArea(poly[0]) > ringArea(best[0]) ? poly : best));
 }
 
 function pointInRing([x, y], ring) {
@@ -88,6 +90,7 @@ function pointInRing([x, y], ring) {
 }
 
 function countryAt(lat, lng) {
+  lng = ((((lng + 180) % 360) + 360) % 360) - 180;
   for (const c of state.countries.values()) {
     for (const poly of polygonsOf(c.feature.geometry)) {
       if (pointInRing([lng, lat], poly[0]) && !poly.slice(1).some((hole) => pointInRing([lng, lat], hole))) return c;
@@ -153,6 +156,8 @@ function count(v) {
 }
 
 const pct = (v) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`);
+const rateText = (v) => `${+v.toFixed(3)}%`;
+const dateText = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 function ago(ts) {
   if (!ts) return "";
@@ -163,136 +168,90 @@ function ago(ts) {
   return `${Math.floor(s / 86400)}d`;
 }
 
-/* ---------- globe ---------- */
-
-const globeEl = $("globe");
-const globe = Globe({ animateIn: true })(globeEl)
-  .backgroundColor("rgba(0,0,0,0)")
-  .showAtmosphere(true)
-  .atmosphereColor("#cfc9b8")
-  .atmosphereAltitude(0.14)
-  .polygonCapColor(capColor)
-  .polygonSideColor(() => "rgba(0,0,0,0.85)")
-  .polygonStrokeColor(() => "#3b3b3b")
-  .polygonAltitude((f) => (f.__iso === state.selected?.iso ? 0.035 : f.__iso === state.hovered ? 0.018 : 0.008))
-  .polygonsTransitionDuration(220)
-  .polygonLabel((f) => {
-    const c = state.countries.get(f.__iso);
-    const n = state.recent.get(f.__iso)?.n;
-    return `<div>${esc(c.name)}</div><div class="tip-sub">${n ? `${n} ${n === 1 ? "story" : "stories"} in the last 2h · ` : ""}click to explore</div>`;
-  })
-  .onPolygonHover((f) => {
-    state.hovered = f?.__iso ?? null;
-    globeEl.style.cursor = f ? "pointer" : "grab";
-    setHighlight(state.linked.has(state.hovered) ? state.hovered : null);
-    refreshPolygons();
-  })
-  .onPolygonClick((f) => selectCountry(f.__iso, { fly: true }))
-  .ringColor((r) => (t) => `rgba(229,38,27,${(r.alpha * (1 - t)).toFixed(3)})`)
-  .ringMaxRadius((r) => r.radius)
-  .ringPropagationSpeed((r) => r.speed)
-  .ringRepeatPeriod((r) => r.period)
-  .ringAltitude(0.012)
-  .arcColor(arcColor)
-  .arcStroke((a) => (a.iso === state.highlight ? 0.7 : a.stroke))
-  .arcAltitudeAutoScale(0.22)
-  .arcDashLength(1)
-  .arcDashGap(0)
-  .arcDashAnimateTime(0)
-  .arcsTransitionDuration(0)
-  .htmlElement((b) => {
-    // The renderer owns the outer element's transform, so animate an inner one.
-    const el = document.createElement("div");
-    el.innerHTML = `<div class="bubble"><b>${esc(b.name)}</b>${esc(b.title.length > 90 ? `${b.title.slice(0, 88)}…` : b.title)}</div>`;
-    return el;
-  })
-  .htmlAltitude(0.02);
-
-const material = globe.globeMaterial();
-material.color.set("#050505");
-if (material.emissive) material.emissive.set("#000000");
-if ("shininess" in material) material.shininess = 6;
-
-const controls = globe.controls();
-controls.autoRotate = true;
-controls.autoRotateSpeed = 0.35;
-controls.enableDamping = true;
-controls.minDistance = 130;
-controls.maxDistance = 700;
-globe.pointOfView({ lat: 22, lng: 10, altitude: 2.4 });
-
-function capColor(f) {
-  const iso = f.__iso;
-  const base = iso === state.selected?.iso ? CAP_SELECTED
-    : iso === state.hovered ? CAP_HOVER
-    : state.linked.has(iso) ? CAP_LINKED
-    : CAP;
-  // A faint, steady tint for anything that broke in the last two hours, plus a
-  // brief brighter flash when a new headline arrives.
-  const recent = state.recent.get(iso);
-  const tint = recent ? 0.14 * (1 - recent.age / RECENT_S) : 0;
-  const flashAt = state.flash.get(iso);
-  const flash = flashAt ? 0.6 * Math.exp(-(Date.now() - flashAt) / (FLASH_MS / 4)) : 0;
-  const k = Math.max(tint, flash);
-  return k < 0.02 ? base : mix(base, RED, k);
+function sparkline(values, startLabel, ariaLabel) {
+  if (values.length < 2) return "";
+  const w = 150, h = 48, pad = 4;
+  const min = Math.min(...values), max = Math.max(...values);
+  const x = (i) => pad + (i / (values.length - 1)) * (w - pad * 2);
+  const y = (v) => h - pad - ((v - min) / (max - min || 1)) * (h - pad * 2);
+  const d = values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  return `
+    <svg class="spark" viewBox="0 0 ${w} ${h}" aria-label="${esc(ariaLabel)}">
+      <path d="${d}" fill="none" stroke="#0b0b0b" stroke-width="1.3" />
+      <circle cx="${x(values.length - 1)}" cy="${y(values.at(-1))}" r="3" fill="${RED}" />
+      <text x="${pad}" y="${h}" font-size="8" font-family="JetBrains Mono" fill="#7a776e">${esc(startLabel)}</text>
+    </svg>`;
 }
 
-function arcColor(a) {
-  if (a.iso === state.highlight) return ["rgba(229,38,27,0.95)", "rgba(229,38,27,0.95)"];
-  return [`rgba(${LINK},${0.45 + 0.4 * a.weight})`, `rgba(${LINK},${0.2 + 0.3 * a.weight})`];
+/* ---------- map ---------- */
+
+const world = createWorldMap($("globe"), {
+  onCountryClick: (iso) => selectCountry(iso, { fly: true }),
+  onCountryHover: (iso) => {
+    state.hovered = iso;
+    setHighlight(state.linked.has(iso) ? iso : null);
+  },
+  onBankClick: (props) => openBankPopup(props.id),
+  onUserMoveEnd: (center, zoom) => {
+    if (!state.selected) world.resumeSpinSoon();
+    if (zoom < ZOOM_SELECT) return;
+    const c = countryAt(center.lat, center.lng);
+    if (c && c.iso !== state.selected?.iso) selectCountry(c.iso, { fly: false });
+  },
+  countryTooltip: (iso) => {
+    const c = state.countries.get(iso);
+    const n = state.recent.get(iso)?.n;
+    return `<div>${esc(c.name)}</div><div class="tip-sub">${n ? `${n} ${n === 1 ? "story" : "stories"} in the last 2h · ` : ""}click to explore</div>`;
+  },
+  bankTooltip: (props) => {
+    const bank = state.banks.get(props.id);
+    const rate = bank?.rate;
+    return `<div>${esc(bank?.name)}</div><div class="tip-sub">${rate ? `Policy rate ${rateText(rate.rate)}` : "Central bank"} · click for details</div>`;
+  },
+});
+
+function pushHeat() {
+  const now = Date.now();
+  for (const iso of state.countries.keys()) {
+    const recent = state.recent.get(iso);
+    const tint = recent ? 0.14 * (1 - recent.age / RECENT_S) : 0;
+    const flashAt = state.flash.get(iso);
+    const flash = flashAt ? 0.6 * Math.exp(-(now - flashAt) / (FLASH_MS / 4)) : 0;
+    const heat = Math.round(Math.max(tint, flash) * 100) / 100;
+    if ((state.heat.get(iso) ?? 0) !== heat) {
+      state.heat.set(iso, heat);
+      world.setCountryState(iso, { heat });
+    }
+  }
+}
+
+// Re-tint while a new-arrival flash is fading.
+setInterval(() => {
+  const now = Date.now();
+  if ([...state.flash.values()].some((t) => now - t < FLASH_MS + 1000)) pushHeat();
+}, 250);
+
+function renderLinks() {
+  if (!state.selected) return world.setLinks({ lat: 0, lng: 0 }, [], null);
+  world.setLinks(state.selected.centroid, state.links, state.highlight);
 }
 
 function setHighlight(iso) {
   if (iso === state.highlight) return;
   state.highlight = iso;
-  globe.arcColor(arcColor).arcStroke(globe.arcStroke());
+  renderLinks();
 }
 
-function mix(a, b, k) {
-  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
-  const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
-  return `rgb(${pa.map((v, i) => Math.round(v + (pb[i] - v) * k)).join(",")})`;
+function setLinked(isos) {
+  for (const iso of state.linked) world.setCountryState(iso, { linked: false });
+  state.linked = new Set(isos);
+  for (const iso of state.linked) world.setCountryState(iso, { linked: true });
 }
 
-function refreshPolygons() {
-  globe.polygonCapColor(capColor).polygonAltitude(globe.polygonAltitude());
+function panelWidth() {
+  return document.body.classList.contains("panel-open") && window.innerWidth > 760 ? $("panel").offsetWidth : 0;
 }
-
-// Re-tint every second while a new-arrival flash is fading.
-setInterval(() => {
-  const now = Date.now();
-  if ([...state.flash.values()].some((t) => now - t < FLASH_MS)) refreshPolygons();
-}, 1000);
-
-function resize() {
-  const panelOpen = document.body.classList.contains("panel-open");
-  const panelW = panelOpen && window.innerWidth > 760 ? $("panel").offsetWidth : 0;
-  globe.width(window.innerWidth - panelW).height(window.innerHeight);
-}
-window.addEventListener("resize", resize);
-resize();
-
-/* ---------- auto-rotate + zoom-to-select ---------- */
-
-let idleTimer = null;
-let zoomTimer = null;
-controls.addEventListener("start", () => {
-  controls.autoRotate = false;
-  clearTimeout(idleTimer);
-});
-controls.addEventListener("end", () => {
-  clearTimeout(idleTimer);
-  if (!state.selected) idleTimer = setTimeout(() => (controls.autoRotate = true), 6000);
-  clearTimeout(zoomTimer);
-  zoomTimer = setTimeout(checkZoomSelect, 500);
-});
-
-function checkZoomSelect() {
-  const { lat, lng, altitude } = globe.pointOfView();
-  if (altitude > ZOOM_SELECT_ALTITUDE) return;
-  const c = countryAt(lat, lng);
-  if (c && c.iso !== state.selected?.iso) selectCountry(c.iso, { fly: false });
-}
+window.addEventListener("resize", () => world.setPadding({ right: panelWidth() }));
 
 /* ---------- live layer: ripples for the last 2h, pulses for new arrivals ---------- */
 
@@ -310,61 +269,37 @@ function updateRecent() {
       state.recent.set(iso, r);
     }
   }
-
   // Newer news ripples brighter and a little more often; quiet after 2h.
-  for (const [iso, r] of state.recent) {
-    const c = state.countries.get(iso);
-    const fade = r.age / RECENT_S;
-    const ring = state.ripples.get(iso) ?? { ...c.centroid };
-    ring.radius = 3 + Math.min(r.n, 6) * 0.4 + Math.min(c.size, 6) * 0.25;
-    ring.alpha = 0.85 - fade * 0.55;
-    ring.period = 2600 + fade * 3400;
-    ring.speed = 1.1;
-    state.ripples.set(iso, ring);
-  }
-  for (const iso of state.ripples.keys()) if (!state.recent.has(iso)) state.ripples.delete(iso);
-  renderRings();
-  refreshPolygons();
+  world.setRipples(
+    [...state.recent.entries()].map(([iso, r]) => {
+      const c = state.countries.get(iso);
+      const fade = r.age / RECENT_S;
+      return {
+        iso,
+        ...c.centroid,
+        size: 26 + Math.min(r.n, 6) * 4 + Math.min(c.size, 6) * 2,
+        alpha: 0.85 - fade * 0.55,
+        period: 2600 + fade * 3400,
+      };
+    }),
+  );
+  pushHeat();
   updateStats();
-}
-
-function renderRings() {
-  globe.ringsData([...state.ripples.values(), ...state.bursts]);
 }
 
 function pulse(iso, item) {
   const c = state.countries.get(iso);
   if (!c) return;
   state.flash.set(iso, Date.now());
-
-  const burst = { ...c.centroid, radius: 5 + Math.min(c.size, 6) * 0.5, alpha: 1, period: 900, speed: 3 };
-  state.bursts.push(burst);
-  renderRings();
-  setTimeout(() => {
-    state.bursts = state.bursts.filter((b) => b !== burst);
-    renderRings();
-  }, 2600);
-
-  if (item) {
-    const bubble = { ...c.centroid, name: c.name, title: item.title };
-    state.bubbles = [...state.bubbles.slice(-1), bubble];
-    globe.htmlElementsData(state.bubbles);
-    setTimeout(() => {
-      state.bubbles = state.bubbles.filter((b) => b !== bubble);
-      globe.htmlElementsData(state.bubbles);
-    }, 6000);
-  }
-  refreshPolygons();
+  const title = item && (item.title.length > 90 ? `${item.title.slice(0, 88)}…` : item.title);
+  world.burst(c.centroid.lng, c.centroid.lat, item ? `<b>${esc(c.name)}</b>${esc(title)}` : null);
+  pushHeat();
 }
 
 function nextArrival() {
   const item = state.arrivals.shift();
   if (!item) return;
   item.countries.forEach((iso, i) => setTimeout(() => pulse(iso, i === 0 ? item : null), i * 300));
-}
-
-function renderArcs() {
-  globe.arcsData(state.selectionArcs);
 }
 
 /* ---------- live wire ---------- */
@@ -384,8 +319,7 @@ async function pollLive(initial = false) {
     arrived.sort((a, b) => (a.published || 0) - (b.published || 0));
     // On first load only replay the few newest stories; after that every new
     // story from the last 2h gets its moment.
-    const toPulse = initial ? arrived.slice(-3) : arrived;
-    state.arrivals.push(...toPulse);
+    state.arrivals.push(...(initial ? arrived.slice(-3) : arrived));
     state.freshIds = new Set(initial ? [] : arrived.map((i) => i.id));
     $("wire-updated").textContent = `updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
   } catch {
@@ -434,6 +368,13 @@ $("wire-toggle").addEventListener("click", () => {
 });
 
 document.addEventListener("click", (e) => {
+  const fly = e.target.closest("[data-fly-bank]");
+  if (fly) {
+    e.preventDefault();
+    const bank = state.banks.get(fly.dataset.flyBank);
+    if (bank) world.flyToBuilding(bank.lng, bank.lat);
+    return;
+  }
   const tag = e.target.closest("[data-iso]");
   if (tag) {
     e.preventDefault();
@@ -441,21 +382,112 @@ document.addEventListener("click", (e) => {
   }
 });
 
+/* ---------- central banks ---------- */
+
+async function loadBanks() {
+  const [banks, rates] = await Promise.all([
+    fetch("/data/central_banks.json").then((r) => r.json()),
+    fetch("/api/rates").then((r) => r.json()).catch(() => ({ areas: {} })),
+  ]);
+  state.rates = rates.areas || {};
+  for (const b of banks) {
+    state.banks.set(b.iso3, { ...b, rate: b.bis ? state.rates[b.bis] : null });
+  }
+  world.setBanks(
+    [...state.banks.values()].map((b) => {
+      const props = { id: b.iso3, short: BANK_SHORT[b.iso3] ?? b.name, lng: b.lng, lat: b.lat };
+      // Euro members all carry the ECB rate; label it once, on the ECB itself.
+      if (b.rate && !b.rate_setter) {
+        props.rate = b.rate.rate;
+        props.rateText = rateText(b.rate.rate);
+      }
+      return props;
+    }),
+  );
+  if (state.selected) renderCentralBank(state.selected);
+}
+
+function bankFor(iso) {
+  return state.banks.get(ISO_FROM_NE[iso] ?? iso);
+}
+
+function rateChangeHtml(rate) {
+  if (!rate.changed || rate.previous == null) {
+    return `<div class="delta up">Unchanged since at least ${dateText(rate.since)}</div>`;
+  }
+  const bp = Math.round((rate.rate - rate.previous) * 100);
+  const dir = bp > 0 ? "up" : "down";
+  return `<div class="delta ${dir}">${bp > 0 ? "▲ +" : "▼ "}${bp} bp on ${dateText(rate.changed)} (from ${rateText(rate.previous)})</div>`;
+}
+
+function rateHeroHtml(bank, rate, label) {
+  const history = rate.history.map((h) => h.rate);
+  return `
+    <div class="econ-hero">
+      <div>
+        <div class="econ-label">${esc(label)}</div>
+        <div class="econ-big">${rateText(rate.rate)}</div>
+        ${rateChangeHtml(rate)}
+      </div>
+      ${sparkline(history, rate.history[0].month.slice(0, 4), `${bank.name} policy rate`)}
+    </div>`;
+}
+
+function renderCentralBank(c) {
+  const bank = bankFor(c.iso);
+  if (!bank) {
+    $("p-bank").innerHTML = '<p class="empty">No central bank on record for this territory.</p>';
+    return;
+  }
+  const ecb = state.banks.get("EUR");
+  const rate = bank.rate;
+  const where = [bank.hq, bank.precision === "city" ? "city-level location" : null].filter(Boolean).join(" · ");
+  $("p-bank").innerHTML = `
+    <div class="cb-name">${esc(bank.name)}</div>
+    ${rate
+      ? rateHeroHtml(bank, rate, bank.rate_setter ? `Policy rate · set by the ${bank.rate_setter}` : "Policy rate")
+      : '<p class="empty">This central bank isn\'t covered by the BIS policy-rate dataset.</p>'}
+    ${rate ? `<div class="cb-asof mono">As of ${dateText(rate.as_of)} · BIS</div>` : ""}
+    <div class="cb-actions">
+      <button class="cb-btn" data-fly-bank="${esc(bank.iso3)}">View the building</button>
+      ${bank.rate_setter && ecb ? '<button class="cb-btn ghost" data-fly-bank="EUR">View the ECB</button>' : ""}
+      ${bank.website ? `<a class="cb-link mono" href="${esc(bank.website)}" target="_blank" rel="noopener">Website ↗</a>` : ""}
+    </div>
+    ${where ? `<div class="cb-where mono">${esc(where)}</div>` : ""}`;
+}
+
+function openBankPopup(id) {
+  const bank = state.banks.get(id);
+  if (!bank) return;
+  const rate = bank.rate;
+  const countryIso = [...state.countries.keys()].find((iso) => (ISO_FROM_NE[iso] ?? iso) === bank.iso3);
+  world.popup(bank.lng, bank.lat, `
+    <div class="pop-name">${esc(bank.name)}</div>
+    ${rate
+      ? `<div class="pop-rate">${rateText(rate.rate)}</div>${rateChangeHtml(rate)}
+         ${bank.rate_setter ? `<div class="pop-note">Rate set by the ${esc(bank.rate_setter)}</div>` : ""}`
+      : '<div class="pop-note">Policy rate not in the BIS dataset</div>'}
+    <div class="cb-actions">
+      <button class="cb-btn" data-fly-bank="${esc(bank.iso3)}">View the building</button>
+      ${countryIso ? `<button class="cb-btn ghost" data-iso="${countryIso}">Open ${esc(state.countries.get(countryIso).name)}</button>` : ""}
+    </div>`);
+}
+
 /* ---------- country panel ---------- */
 
 async function selectCountry(iso, { fly }) {
   const c = state.countries.get(iso);
   if (!c) return;
+  if (state.selected && state.selected !== c) world.setCountryState(state.selected.iso, { selected: false });
   state.selected = c;
   state.activeTab = "all";
-  controls.autoRotate = false;
-  clearTimeout(idleTimer);
+  world.stopSpin();
+  world.setCountryState(iso, { selected: true });
   document.body.classList.add("panel-open");
   $("panel").setAttribute("aria-hidden", "false");
   document.querySelector(".panel-scroll").scrollTop = 0;
-  resize();
-  refreshPolygons();
-  if (fly) globe.pointOfView({ ...c.centroid, altitude: Math.max(1.8, Math.min(2.7, 1.2 + c.size * 0.2)) }, 1100);
+  world.setPadding({ right: panelWidth() });
+  if (fly) world.flyToCountry(c.bounds);
 
   const p = c.feature.properties;
   $("p-name").textContent = c.name;
@@ -465,10 +497,11 @@ async function selectCountry(iso, { fly }) {
   $("p-links").innerHTML = '<div class="skeleton" style="width:60%"></div>';
   $("p-tabs").innerHTML = "";
   $("p-news").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton" style="width:80%"></div>';
-  state.selectionArcs = [];
-  state.linked = new Set();
+  state.links = [];
   state.highlight = null;
-  renderArcs();
+  setLinked([]);
+  renderLinks();
+  renderCentralBank(c);
 
   loadBriefing(c);
   loadEcon(c).catch(() => {
@@ -483,18 +516,17 @@ async function selectCountry(iso, { fly }) {
 
 function closePanel() {
   briefStream?.close();
+  if (state.selected) world.setCountryState(state.selected.iso, { selected: false });
   state.selected = null;
-  state.selectionArcs = [];
-  state.linked = new Set();
+  state.links = [];
   state.highlight = null;
-  renderArcs();
+  setLinked([]);
+  renderLinks();
   document.body.classList.remove("panel-open");
   $("panel").setAttribute("aria-hidden", "true");
-  resize();
-  refreshPolygons();
-  const pov = globe.pointOfView();
-  globe.pointOfView({ ...pov, altitude: Math.max(pov.altitude, 2.2) }, 900);
-  idleTimer = setTimeout(() => (controls.autoRotate = true), 1200);
+  world.setPadding({ right: 0 });
+  world.zoomOut();
+  world.resumeSpinSoon(1500);
 }
 
 $("panel-close").addEventListener("click", closePanel);
@@ -575,6 +607,8 @@ $("p-brief-refresh").addEventListener("click", () => {
   if (state.selected) loadBriefing(state.selected, true);
 });
 
+/* ---------- economy ---------- */
+
 async function loadEcon(c) {
   const data = await (await fetch(`/api/econ?iso3=${c.iso}`)).json();
   if (state.selected !== c) return;
@@ -594,6 +628,7 @@ async function loadEcon(c) {
       <div class="v">${entry ? fmt(entry.value) : "—"}</div>
       <div class="y">${entry ? entry.year : ""}</div>
     </div>`;
+  const recentGdp = gdp.slice(-15);
 
   $("p-econ").innerHTML = `
     <div class="econ-hero">
@@ -604,7 +639,7 @@ async function loadEcon(c) {
           ${yoy == null ? "" : `${yoy >= 0 ? "▲" : "▼"} ${pct(yoy)} vs ${prev.year} (${money(prev.value)})`}
         </div>
       </div>
-      ${sparkline(gdp.slice(-15))}
+      ${recentGdp.length ? sparkline(recentGdp.map((d) => d.value), String(recentGdp[0].year), "GDP history") : ""}
     </div>
     <div class="econ-grid">
       ${cell("Real growth", last("gdp_growth"), pct)}
@@ -616,22 +651,7 @@ async function loadEcon(c) {
     </div>`;
 }
 
-function sparkline(series) {
-  if (series.length < 2) return "";
-  const w = 150, h = 48, pad = 4;
-  const vals = series.map((d) => d.value);
-  const min = Math.min(...vals), max = Math.max(...vals);
-  const x = (i) => pad + (i / (series.length - 1)) * (w - pad * 2);
-  const y = (v) => h - pad - ((v - min) / (max - min || 1)) * (h - pad * 2);
-  const d = series.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join("");
-  const lx = x(series.length - 1), ly = y(vals.at(-1));
-  return `
-    <svg class="spark" viewBox="0 0 ${w} ${h}" aria-label="GDP ${series[0].year}–${series.at(-1).year}">
-      <path d="${d}" fill="none" stroke="#0b0b0b" stroke-width="1.3" />
-      <circle cx="${lx}" cy="${ly}" r="3" fill="${RED}" />
-      <text x="${pad}" y="${h}" font-size="8" font-family="JetBrains Mono" fill="#7a776e">${series[0].year}</text>
-    </svg>`;
-}
+/* ---------- news + connections ---------- */
 
 async function loadNews(c) {
   const query = COUNTRY_META[c.iso]?.query ?? c.name;
@@ -667,20 +687,9 @@ function renderConnections(c, items) {
     return;
   }
   const maxN = top[0][1];
-  state.selectionArcs = top.map(([iso, n]) => {
-    const o = state.countries.get(iso);
-    const weight = n / maxN;
-    return {
-      iso,
-      weight,
-      startLat: c.centroid.lat, startLng: c.centroid.lng,
-      endLat: o.centroid.lat, endLng: o.centroid.lng,
-      stroke: 0.18 + 0.35 * weight,
-    };
-  });
-  state.linked = new Set(top.map(([iso]) => iso));
-  renderArcs();
-  refreshPolygons();
+  state.links = top.map(([iso, n]) => ({ iso, weight: n / maxN, ...state.countries.get(iso).centroid }));
+  setLinked(top.map(([iso]) => iso));
+  renderLinks();
   $("p-links").innerHTML = top
     .map(([iso, n]) => `<button class="link-chip" data-iso="${iso}">${esc(state.countries.get(iso).name)}<span class="n">${n}</span></button>`)
     .join("");
@@ -743,18 +752,20 @@ $("search").addEventListener("change", (e) => {
 /* ---------- boot ---------- */
 
 async function boot() {
-  const geo = await (await fetch("/data/countries.geojson")).json();
-  state.features = geo.features.filter((f) => f.properties.ADM0_A3 !== "ATA");
-  for (const f of state.features) {
+  const [geo] = await Promise.all([fetch("/data/countries.geojson").then((r) => r.json()), world.ready]);
+  const features = geo.features.filter((f) => f.properties.ADM0_A3 !== "ATA");
+  for (const f of features) {
     const iso = f.properties.ADM0_A3;
-    f.__iso = iso;
-    const bbox = polygonsOf(f.geometry).flat(2);
-    const lngs = bbox.map((p) => p[0]), lats = bbox.map((p) => p[1]);
-    const size = Math.log2(1 + Math.max(Math.max(...lngs) - Math.min(...lngs), Math.max(...lats) - Math.min(...lats)));
+    f.properties.iso = iso;
+    const outer = largestPolygon(f)[0];
+    const lngs = outer.map((p) => p[0]), lats = outer.map((p) => p[1]);
+    const bounds = [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]];
+    const size = Math.log2(1 + Math.max(bounds[1][0] - bounds[0][0], bounds[1][1] - bounds[0][1]));
+    const [lng, lat] = ringCentroid(outer);
     const name = COUNTRY_META[iso]?.name ?? f.properties.ADMIN;
-    state.countries.set(iso, { iso, name, feature: f, centroid: centroidOf(f), size });
+    state.countries.set(iso, { iso, name, feature: f, centroid: { lat, lng }, bounds, size });
   }
-  globe.polygonsData(state.features);
+  world.setCountries(features);
   buildMatchers();
 
   $("country-list").innerHTML = [...state.countries.values()]
@@ -763,6 +774,7 @@ async function boot() {
     .map((n) => `<option value="${esc(n)}"></option>`)
     .join("");
 
+  loadBanks().catch((err) => console.warn("central banks unavailable", err));
   await pollLive(true);
   setInterval(pollLive, LIVE_POLL_MS);
   setInterval(nextArrival, ARRIVAL_MS);

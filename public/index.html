@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -39,7 +40,7 @@
     <ol id="wire-list"></ol>
   </section>
 
-  <p class="hint mono">Drag to rotate · Scroll to zoom · Click a country</p>
+  <p class="hint mono">Drag to rotate · Scroll down to streets · Click a country or ◯ central bank</p>
 
   <aside class="panel" id="panel" aria-hidden="true">
     <button class="close" id="panel-close" aria-label="Close panel">×</button>
@@ -70,6 +71,14 @@
 
       <section class="block">
         <div class="block-head">
+          <h3>Central bank</h3>
+          <span class="mono muted">policy rate</span>
+        </div>
+        <div id="p-bank" class="econ"></div>
+      </section>
+
+      <section class="block">
+        <div class="block-head">
           <h3>Connections</h3>
           <span class="mono muted">co-mentioned in this week's news</span>
         </div>
@@ -87,7 +96,6 @@
     </div>
   </aside>
 
-  <script src="https://cdn.jsdelivr.net/npm/globe.gl@2.46.2/dist/globe.gl.min.js"></script>
   <script type="module" src="/js/app.js"></script>
 </body>
 </html>

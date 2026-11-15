@@ -2,8 +2,10 @@
 
 A slowly spinning black globe on a warm paper background that lights up red as
 news breaks around the world. Click a country (or zoom into it) to see its
-latest headlines by section, its economy, and which other countries it is
-connected to in this week's news.
+latest headlines by section, its economy, its central bank's policy rate, and
+which other countries it is connected to in this week's news. Keep zooming and
+the globe turns into a street map, down to individual buildings and house
+numbers.
 
 ## Run it
 
@@ -22,7 +24,7 @@ Gemini), and restart the server. The terminal prints which provider and model
 it's using. `.env` is git-ignored. Without a key everything else still works and
 the briefing box explains how to enable it.
 
-## What's in the MVP
+## What's in it
 
 - **Live globe**: every minute the server pulls Google News headlines (topic
   feeds plus searches limited to the last 2 hours) and matches each one to the
@@ -30,6 +32,13 @@ the briefing box explains how to enable it.
   softly in red; the newer the story, the brighter the ripple. When a brand-new
   story arrives, its country gets one brief pulse and the headline pops up in a
   red bubble.
+- **Zoom from planet to street**: the map is MapLibre GL in globe mode over
+  OpenStreetMap vector tiles. Roads appear around zoom 5, street names and 3D
+  buildings from zoom 13, house numbers from zoom 17.
+- **Central banks**: 185 central banks pinned at their headquarters (153 at the
+  exact building, the rest at city level). Banks with a published policy rate
+  are cream dots labelled with the current rate; click one for a popup or fly
+  down to its building. Euro area members show the ECB's rate.
 - **Live wire** (bottom left, collapsible): the 5 newest headlines, newest first.
 - **Country panel**: click a country, search for it, or zoom in close and it
   opens automatically.
@@ -42,22 +51,46 @@ the briefing box explains how to enable it.
     GDP per capita, inflation, unemployment and population. The source is the
     IMF World Economic Outlook, which includes current-year estimates. Countries
     the IMF doesn't cover fall back to the World Bank.
+  - *Central bank*: policy rate, the last move (size, date, previous level), a
+    3-year history, and a button that flies to the bank's building in 3D.
   - *Connections*: countries mentioned alongside this one in this week's
     headlines, drawn as thin static arcs weighted by frequency. Hover a
     connection (in the panel or on the globe) to highlight it in red.
   - *Latest news*: past 7 days in Politics, Economy, Real estate, Business,
     Security and Tech.
 
+## Data sources
+
+| What | Source |
+| --- | --- |
+| Headlines | Google News RSS |
+| GDP, inflation, unemployment, population | IMF DataMapper (World Bank fallback) |
+| Policy rates | BIS central bank policy rates (`WS_CBPOL`, daily, ~39 rate areas) |
+| Central bank locations | Wikidata (`P1304` central bank, HQ coordinates) |
+| Basemap | OpenStreetMap via OpenFreeMap tiles (no API key) |
+| Country shapes for tint and selection | Natural Earth 1:110m |
+
+BIS covers the major economies; banks outside it show their location without a
+rate. To refresh the central bank list from Wikidata:
+
+```
+python scripts/build_central_banks.py
+```
+
 ## How it's built
 
 ```
-server.py              stdlib HTTP server: static files + /api/live, /api/news, /api/econ, /api/summary
-ai.py                  prompt + streaming clients for Anthropic, OpenAI and Gemini
-public/index.html      layout
-public/styles.css      look and feel (bg rgb(250,249,245), black globe, red #e5261b)
-public/js/app.js       globe (globe.gl via CDN), live layer, panel
-public/js/countries.js names, demonyms and capitals used to tag headlines with countries
-public/data/countries.geojson   Natural Earth 1:110m country shapes
+server.py                      stdlib HTTP server: static files + /api/live, /api/news, /api/econ, /api/rates, /api/summary
+ai.py                          prompt + streaming clients for Anthropic, OpenAI and Gemini
+scripts/build_central_banks.py builds public/data/central_banks.json from Wikidata
+public/index.html              layout
+public/styles.css              look and feel (bg rgb(250,249,245), black globe, red #e5261b)
+public/js/map.js               MapLibre style, globe, markers, ripples, camera moves
+public/js/app.js               live layer, panel, central banks
+public/js/countries.js         names, demonyms and capitals used to tag headlines with countries
+public/vendor/maplibre/        MapLibre GL JS 6 (ES module build, vendored)
+public/data/countries.geojson  Natural Earth 1:110m country shapes
+public/data/central_banks.json central bank names, websites and coordinates
 ```
 
 Country tagging is plain keyword matching. It works well for names, demonyms
@@ -66,6 +99,7 @@ and then. Add aliases or stop phrases in `countries.js` to tune it.
 
 ## Ideas for next steps
 
+- Satellite imagery at street level (needs a keyed provider such as MapTiler or Mapbox).
 - Sub-national data, such as GDP for each US state from the BEA API.
 - Use the LLM to extract real relationships (trade, sanctions, conflict,
   alliances) between countries for a true ontology graph.

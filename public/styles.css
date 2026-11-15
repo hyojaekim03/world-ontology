@@ -30,9 +30,20 @@ html, body {
 
 #globe { position: fixed; inset: 0; }
 #globe canvas { outline: none; }
+#globe .maplibregl-canvas { cursor: grab; }
 
 /* Brand */
-.brand { position: fixed; top: 28px; left: 32px; z-index: 5; pointer-events: none; }
+.brand {
+  position: fixed; top: 28px; left: 32px; z-index: 5; pointer-events: none;
+  padding: 0; border-radius: 6px;
+  transition: background 0.3s, padding 0.3s, box-shadow 0.3s, transform 0.3s;
+}
+#globe.zoomed ~ .brand {
+  background: rgba(250, 249, 245, 0.92);
+  padding: 12px 16px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  transform: translate(-16px, -12px);
+}
 .brand h1 {
   margin: 0;
   font-family: var(--serif);
@@ -154,27 +165,73 @@ body.panel-open .search { right: calc(var(--panel-w) + 32px); }
 .tag:hover { border-color: var(--red); color: var(--red); }
 
 .hint {
-  position: fixed; bottom: 28px; right: 32px; z-index: 5; margin: 0;
+  position: fixed; bottom: 46px; right: 20px; z-index: 5; margin: 0;
   color: var(--muted); transition: opacity 0.3s;
 }
-body.panel-open .hint { opacity: 0; }
+body.panel-open .hint, #globe.zoomed ~ .hint { opacity: 0; }
 
-/* Globe tooltip */
-.float-tooltip-kap {
-  font: 500 11px var(--mono) !important;
+/* Map chrome */
+#globe { background: var(--bg); }
+.maplibregl-ctrl-attrib { font: 10px var(--sans); background: rgba(250, 249, 245, 0.8) !important; }
+.maplibregl-ctrl-bottom-right { transition: margin-right 0.35s ease; }
+body.panel-open .maplibregl-ctrl-bottom-right { margin-right: var(--panel-w); }
+
+/* Hover tooltip (follows the pointer) */
+.map-tip {
+  position: absolute; top: 0; left: 0; z-index: 4;
+  pointer-events: none;
+  opacity: 0; transition: opacity 0.12s;
+  font: 500 11px var(--mono);
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  background: var(--ink) !important;
-  color: var(--bg) !important;
-  padding: 6px 9px !important;
-  border-radius: 3px !important;
+  background: var(--ink);
+  color: var(--bg);
+  padding: 6px 9px;
+  border-radius: 3px;
+  max-width: 260px;
 }
+.map-tip.on { opacity: 1; }
+.street-level .map-tip { background: var(--bg); color: var(--ink); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+.street-level .map-tip .tip-sub { color: var(--muted); }
 .tip-sub { color: #a8a59c; text-transform: none; letter-spacing: 0; font-family: var(--sans); font-weight: 400; margin-top: 2px; }
 
-/* Breaking-news bubble pinned to the globe */
+/* News ripples. MapLibre owns each marker's transform, so only children animate. */
+.ripple { width: var(--s); height: var(--s); pointer-events: none; }
+.bubble-anchor { pointer-events: none; }
+.maplibregl-marker-covered { visibility: hidden; }
+.ripple i {
+  position: absolute; inset: 0;
+  border: 1.5px solid rgba(229, 38, 27, var(--a));
+  border-radius: 50%;
+  animation: ripple var(--p) ease-out infinite;
+}
+.ripple i:nth-child(2) { animation-delay: calc(var(--p) / -2); }
+.ripple b {
+  position: absolute; left: 50%; top: 50%;
+  width: 4px; height: 4px; margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: rgba(229, 38, 27, var(--a));
+}
+@keyframes ripple {
+  from { transform: scale(0.08); opacity: 1; }
+  to { transform: scale(1); opacity: 0; }
+}
+.street-level .ripple { display: none; }
+
+.burst { width: 70px; height: 70px; pointer-events: none; }
+.burst::before {
+  content: ""; position: absolute; inset: 0;
+  border: 2px solid var(--red); border-radius: 50%;
+  animation: burst 1.6s ease-out forwards;
+}
+@keyframes burst {
+  from { transform: scale(0.05); opacity: 1; }
+  to { transform: scale(1); opacity: 0; }
+}
+
+/* Breaking-news bubble pinned to the map */
 .bubble {
   pointer-events: none;
-  transform: translate(-50%, calc(-100% - 10px));
   max-width: 220px;
   padding: 6px 9px;
   background: var(--red);
@@ -186,11 +243,42 @@ body.panel-open .hint { opacity: 0; }
 }
 .bubble b { display: block; font: 500 9px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.85; margin-bottom: 2px; }
 @keyframes bubble {
-  0% { opacity: 0; transform: translate(-50%, calc(-100% - 2px)); }
-  8% { opacity: 1; transform: translate(-50%, calc(-100% - 10px)); }
+  0% { opacity: 0; }
+  8% { opacity: 1; }
   80% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* Central bank popup on the map */
+.bank-popup .maplibregl-popup-content {
+  background: var(--bg);
+  border: 1px solid var(--ink);
+  border-radius: 4px;
+  padding: 14px 16px 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  font-family: var(--sans);
+}
+.bank-popup .maplibregl-popup-tip { border-top-color: var(--ink) !important; border-bottom-color: var(--ink) !important; }
+.bank-popup .maplibregl-popup-close-button { font-size: 16px; padding: 2px 7px; color: var(--muted); }
+.pop-name { font-family: var(--serif); font-size: 20px; line-height: 1.15; margin-right: 18px; }
+.pop-rate { font-family: var(--serif); font-size: 34px; line-height: 1.1; margin-top: 6px; }
+.pop-note { font: 11px var(--mono); color: var(--muted); margin-top: 4px; }
+
+/* Central bank block in the panel */
+.cb-name { font-family: var(--serif); font-size: 22px; line-height: 1.2; margin-bottom: 10px; }
+.cb-asof, .cb-where { font-size: 10px; color: var(--muted); margin-top: 8px; }
+.cb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.cb-btn {
+  padding: 7px 12px;
+  border: 1px solid var(--ink); border-radius: 999px;
+  background: var(--ink); color: var(--bg);
+  font: 500 12px var(--sans); cursor: pointer;
+}
+.cb-btn:hover { background: var(--red); border-color: var(--red); }
+.cb-btn.ghost { background: transparent; color: var(--ink); }
+.cb-btn.ghost:hover { border-color: var(--red); color: var(--red); background: transparent; }
+.cb-link { color: var(--ink-2); text-decoration: none; font-size: 11px; }
+.cb-link:hover { color: var(--red); }
 
 /* Country panel */
 .panel {

@@ -1,0 +1,458 @@
+// MapLibre globe: one continuous map from the whole planet down to individual
+// buildings. Basemap tiles are OpenStreetMap data served by OpenFreeMap.
+import { Map as MapLibre, Marker, Popup } from "/vendor/maplibre/maplibre-gl.mjs";
+
+export const RED = "#e5261b";
+const CAP = "#101010";
+const CAP_HOVER = "#2a2a2a";
+const CAP_SELECTED = "#3a0b08";
+const CAP_LINKED = "#26231f";
+const LINK = "rgb(176,170,156)";
+const LABEL = "#d9d5ca";
+const LABEL_MUTED = "#8d897f";
+const HALO = "#060606";
+
+// Country shading fades out as the basemap's own detail takes over.
+const COUNTRY_FADE = ["interpolate", ["linear"], ["zoom"], 0, 1, 4.5, 0.92, 6.5, 0];
+const name = ["coalesce", ["get", "name:en"], ["get", "name:latin"], ["get", "name"]];
+const roadClass = ["get", "class"];
+
+const STYLE = {
+  version: 8,
+  projection: { type: "globe" },
+  glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+  sources: {
+    omt: { type: "vector", url: "https://tiles.openfreemap.org/planet" },
+  },
+  sky: {
+    "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.55, 4, 0.35, 7, 0],
+  },
+  light: { anchor: "viewport", color: "#ffffff", intensity: 0.35, position: [1.4, 210, 35] },
+  layers: [
+    { id: "land", type: "background", paint: { "background-color": "#0d0d0d" } },
+    // Our own country polygons drive hover, selection and news tint. They sit
+    // under the basemap's water so its detailed coastlines trim their coarse edges.
+    {
+      id: "countries-fill", type: "fill", source: "countries",
+      paint: {
+        "fill-color": ["interpolate", ["linear"], ["coalesce", ["feature-state", "heat"], 0],
+          0, ["case",
+            ["boolean", ["feature-state", "selected"], false], CAP_SELECTED,
+            ["boolean", ["feature-state", "hover"], false], CAP_HOVER,
+            ["boolean", ["feature-state", "linked"], false], CAP_LINKED,
+            CAP],
+          1, RED],
+        "fill-opacity": COUNTRY_FADE,
+      },
+    },
+    {
+      id: "landuse", type: "fill", source: "omt", "source-layer": "landuse", minzoom: 9,
+      paint: {
+        "fill-color": ["match", ["get", "class"], ["residential", "suburb", "neighbourhood"], "#121211", "#0f0f0f"],
+        "fill-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0, 12, 1],
+      },
+    },
+    {
+      id: "parks", type: "fill", source: "omt", "source-layer": "park", minzoom: 8,
+      paint: { "fill-color": "#0e120e", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 8, 0, 11, 1] },
+    },
+    {
+      id: "landcover", type: "fill", source: "omt", "source-layer": "landcover", minzoom: 8,
+      filter: ["in", ["get", "class"], ["literal", ["wood", "grass", "farmland"]]],
+      paint: { "fill-color": "#0f110e", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 8, 0, 11, 0.8] },
+    },
+    { id: "water", type: "fill", source: "omt", "source-layer": "water", paint: { "fill-color": "#030303" } },
+    {
+      id: "waterway", type: "line", source: "omt", "source-layer": "waterway", minzoom: 9,
+      paint: { "line-color": "#050505", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 0.5, 16, 3] },
+    },
+    {
+      id: "admin-1", type: "line", source: "omt", "source-layer": "boundary", minzoom: 4,
+      filter: ["all", ["==", ["get", "admin_level"], 4], ["!=", ["get", "maritime"], 1]],
+      paint: { "line-color": "#2a2a2a", "line-dasharray": [3, 2], "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.4, 10, 1] },
+    },
+    {
+      id: "admin-0", type: "line", source: "omt", "source-layer": "boundary", minzoom: 4.5,
+      filter: ["all", ["==", ["get", "admin_level"], 2], ["!=", ["get", "maritime"], 1]],
+      paint: {
+        "line-color": "#454545",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 4.5, 0.6, 10, 1.6],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 4.5, 0, 6, 1],
+      },
+    },
+    {
+      id: "roads-minor", type: "line", source: "omt", "source-layer": "transportation", minzoom: 11.5,
+      filter: ["in", roadClass, ["literal", ["tertiary", "minor", "service", "track", "path", "pedestrian"]]],
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": ["match", roadClass, ["path", "track", "pedestrian"], "#1d1c19", "#272521"],
+        "line-width": ["interpolate", ["exponential", 1.6], ["zoom"], 12, ["match", roadClass, "tertiary", 1, 0.4], 18, ["match", roadClass, "tertiary", 12, ["path", "track", "pedestrian"], 2, 7]],
+      },
+    },
+    {
+      id: "roads-major", type: "line", source: "omt", "source-layer": "transportation", minzoom: 5,
+      filter: ["in", roadClass, ["literal", ["motorway", "trunk", "primary", "secondary"]]],
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": ["match", roadClass, ["motorway", "trunk"], "#4a4741", "#36342f"],
+        "line-width": ["interpolate", ["exponential", 1.6], ["zoom"],
+          5, ["match", roadClass, ["motorway", "trunk"], 0.5, 0.2],
+          12, ["match", roadClass, ["motorway", "trunk"], 2.5, 1.6],
+          18, ["match", roadClass, ["motorway", "trunk"], 22, 16]],
+      },
+    },
+    {
+      id: "rail", type: "line", source: "omt", "source-layer": "transportation", minzoom: 11,
+      filter: ["==", roadClass, "rail"],
+      paint: { "line-color": "#2c2b28", "line-dasharray": [2, 2], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 0.5, 18, 2] },
+    },
+    {
+      id: "buildings", type: "fill-extrusion", source: "omt", "source-layer": "building", minzoom: 13,
+      paint: {
+        "fill-extrusion-color": ["interpolate", ["linear"], ["coalesce", ["get", "render_height"], 5], 0, "#1a1917", 60, "#24221f", 200, "#2e2b27"],
+        "fill-extrusion-height": ["interpolate", ["linear"], ["zoom"], 13, 0, 14.5, ["coalesce", ["get", "render_height"], 5]],
+        "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
+        "fill-extrusion-opacity": 0.92,
+      },
+    },
+    {
+      id: "countries-line", type: "line", source: "countries",
+      paint: {
+        "line-color": "#3b3b3b",
+        "line-width": 0.6,
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 0, 1, 3.5, 1, 5, 0],
+      },
+    },
+    {
+      id: "links", type: "line", source: "links",
+      layout: { "line-cap": "round" },
+      paint: {
+        "line-color": ["case", ["boolean", ["get", "highlight"], false], RED, LINK],
+        "line-opacity": ["case", ["boolean", ["get", "highlight"], false], 0.95, ["+", 0.3, ["*", 0.45, ["get", "weight"]]]],
+        "line-width": ["case", ["boolean", ["get", "highlight"], false], 2.2, ["+", 0.6, ["*", 1.4, ["get", "weight"]]]],
+      },
+    },
+    {
+      id: "street-names", type: "symbol", source: "omt", "source-layer": "transportation_name", minzoom: 13.5,
+      layout: {
+        "symbol-placement": "line",
+        "text-field": name,
+        "text-font": ["Noto Sans Regular"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 14, 9, 18, 13],
+      },
+      paint: { "text-color": LABEL_MUTED, "text-halo-color": HALO, "text-halo-width": 1.2 },
+    },
+    {
+      id: "house-numbers", type: "symbol", source: "omt", "source-layer": "housenumber", minzoom: 17,
+      layout: { "text-field": ["get", "housenumber"], "text-font": ["Noto Sans Regular"], "text-size": 10 },
+      paint: { "text-color": "#77736a", "text-halo-color": HALO, "text-halo-width": 1 },
+    },
+    {
+      id: "places-minor", type: "symbol", source: "omt", "source-layer": "place", minzoom: 10,
+      filter: ["in", ["get", "class"], ["literal", ["suburb", "neighbourhood", "quarter", "village", "hamlet"]]],
+      layout: {
+        "text-field": name,
+        "text-font": ["Noto Sans Regular"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 10, 10, 16, 13],
+        "text-transform": "uppercase",
+        "text-letter-spacing": 0.08,
+      },
+      paint: { "text-color": LABEL_MUTED, "text-halo-color": HALO, "text-halo-width": 1.2 },
+    },
+    {
+      id: "places-city", type: "symbol", source: "omt", "source-layer": "place", minzoom: 3.5,
+      filter: ["in", ["get", "class"], ["literal", ["city", "town"]]],
+      layout: {
+        "text-field": name,
+        "text-font": ["Noto Sans Regular"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 4, ["match", ["get", "class"], "city", 11, 9], 12, ["match", ["get", "class"], "city", 18, 13]],
+        "symbol-sort-key": ["coalesce", ["get", "rank"], 99],
+      },
+      paint: { "text-color": LABEL, "text-halo-color": HALO, "text-halo-width": 1.4 },
+    },
+    {
+      id: "places-country", type: "symbol", source: "omt", "source-layer": "place", minzoom: 2.5, maxzoom: 7,
+      filter: ["==", ["get", "class"], "country"],
+      layout: {
+        "text-field": name,
+        "text-font": ["Noto Sans Bold"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 2.5, 9, 6, 13],
+        "text-transform": "uppercase",
+        "text-letter-spacing": 0.12,
+      },
+      paint: {
+        "text-color": "#a5a196", "text-halo-color": HALO, "text-halo-width": 1,
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 2.5, 0, 3.2, 1],
+      },
+    },
+    {
+      id: "banks", type: "circle", source: "banks",
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 1, 2.4, 6, 4.5, 15, 7],
+        "circle-color": ["case", ["has", "rate"], "#f1ede2", "#7d7a72"],
+        "circle-stroke-color": "#000",
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 1, 0.8, 15, 2.5],
+      },
+    },
+    {
+      id: "banks-label", type: "symbol", source: "banks", minzoom: 3.2,
+      layout: {
+        "text-field": ["format",
+          ["get", "short"], { "font-scale": 1 },
+          ["case", ["has", "rate"], ["concat", "  ", ["get", "rateText"]], ""], { "text-color": RED, "text-font": ["literal", ["Noto Sans Bold"]] }],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 3.2, 9, 15, 13],
+        "text-anchor": "left",
+        "text-offset": [0.9, 0],
+        "text-optional": true,
+      },
+      paint: { "text-color": "#f1ede2", "text-halo-color": HALO, "text-halo-width": 1.4 },
+    },
+  ],
+};
+
+// GeoJSON overlay layers need their sources to exist first, so they're split
+// out of the style and added on load, keeping their place in the stacking order.
+const OVERLAY_SOURCES = ["countries", "links", "banks"];
+const ALL_LAYERS = STYLE.layers;
+const OVERLAY_LAYERS = ALL_LAYERS.filter((l) => OVERLAY_SOURCES.includes(l.source));
+STYLE.layers = ALL_LAYERS.filter((l) => !OVERLAY_SOURCES.includes(l.source));
+
+/* ---------- geometry helpers ---------- */
+
+function greatCircle([lng1, lat1], [lng2, lat2], steps = 64) {
+  const toRad = Math.PI / 180;
+  const [φ1, λ1, φ2, λ2] = [lat1 * toRad, lng1 * toRad, lat2 * toRad, lng2 * toRad];
+  const d = 2 * Math.asin(Math.sqrt(Math.sin((φ2 - φ1) / 2) ** 2 + Math.cos(φ1) * Math.cos(φ2) * Math.sin((λ2 - λ1) / 2) ** 2));
+  if (d === 0) return [[lng1, lat1], [lng2, lat2]];
+  const coords = [];
+  let prevLng = null;
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const A = Math.sin((1 - f) * d) / Math.sin(d), B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(φ1) * Math.cos(λ1) + B * Math.cos(φ2) * Math.cos(λ2);
+    const y = A * Math.cos(φ1) * Math.sin(λ1) + B * Math.cos(φ2) * Math.sin(λ2);
+    const z = A * Math.sin(φ1) + B * Math.sin(φ2);
+    let lng = Math.atan2(y, x) / toRad;
+    const lat = Math.atan2(z, Math.sqrt(x * x + y * y)) / toRad;
+    // Keep longitudes continuous so lines crossing the antimeridian don't wrap.
+    if (prevLng !== null) while (lng - prevLng > 180) lng -= 360;
+    if (prevLng !== null) while (prevLng - lng > 180) lng += 360;
+    prevLng = lng;
+    coords.push([lng, lat]);
+  }
+  return coords;
+}
+
+/* ---------- the map ---------- */
+
+// Globe diameter is ~355px at zoom 1.55 with this center; aim for ~72% of the short side.
+function initialZoom(el) {
+  const side = Math.min(el.clientWidth || innerWidth, el.clientHeight || innerHeight);
+  return Math.max(1, Math.min(2.6, 1.55 + Math.log2((side * 0.72) / 355)));
+}
+
+export function createWorldMap(container, handlers) {
+  const map = new MapLibre({
+    container,
+    style: STYLE,
+    center: [10, 22],
+    zoom: initialZoom(container),
+    minZoom: 0.6,
+    maxZoom: 19,
+    maxPitch: 70,
+    attributionControl: { compact: true },
+    renderWorldCopies: false,
+  });
+
+  const ready = new Promise((resolve) => map.on("load", resolve));
+  const countryIds = new Map(); // iso -> numeric feature id
+  const ripples = new Map(); // iso -> Marker
+  let hoveredIso = null;
+  let padding = { top: 0, bottom: 0, left: 0, right: 0 };
+
+  map.on("style.load", () => {
+    for (const id of OVERLAY_SOURCES) map.addSource(id, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    const order = ALL_LAYERS.map((l) => l.id);
+    for (const layer of OVERLAY_LAYERS) {
+      const before = order.slice(order.indexOf(layer.id) + 1).find((id) => map.getLayer(id));
+      map.addLayer(layer, before);
+    }
+  });
+
+  /* hover tooltip */
+  const tip = document.createElement("div");
+  tip.className = "map-tip";
+  container.appendChild(tip);
+
+  map.on("mousemove", (e) => {
+    const bank = map.queryRenderedFeatures(e.point, { layers: ["banks"] })[0];
+    const country = map.getZoom() < 6.5 ? map.queryRenderedFeatures(e.point, { layers: ["countries-fill"] })[0] : null;
+    const iso = country?.properties.iso ?? null;
+    if (iso !== hoveredIso) {
+      if (hoveredIso && countryIds.has(hoveredIso)) map.setFeatureState({ source: "countries", id: countryIds.get(hoveredIso) }, { hover: false });
+      if (iso) map.setFeatureState({ source: "countries", id: countryIds.get(iso) }, { hover: true });
+      hoveredIso = iso;
+      handlers.onCountryHover?.(iso);
+    }
+    const html = bank ? handlers.bankTooltip?.(bank.properties) : iso ? handlers.countryTooltip?.(iso) : null;
+    map.getCanvas().style.cursor = bank || iso ? "pointer" : "";
+    if (html) {
+      tip.innerHTML = html;
+      tip.style.transform = `translate(${e.point.x + 14}px, ${e.point.y + 14}px)`;
+      tip.classList.add("on");
+    } else {
+      tip.classList.remove("on");
+    }
+  });
+  // Not movestart: the idle spin jumps the camera every frame.
+  for (const ev of ["mouseout", "click", "dragstart", "zoomstart"]) map.on(ev, () => tip.classList.remove("on"));
+
+  map.on("click", (e) => {
+    const bank = map.queryRenderedFeatures(e.point, { layers: ["banks"] })[0];
+    if (bank) return handlers.onBankClick?.(bank.properties);
+    const country = map.getZoom() < 6.5 ? map.queryRenderedFeatures(e.point, { layers: ["countries-fill"] })[0] : null;
+    if (country) handlers.onCountryClick?.(country.properties.iso);
+  });
+
+  /* slow spin while idle */
+  let spinning = true;
+  let idleTimer = null;
+  let last = performance.now();
+  function spin(now) {
+    const dt = Math.min(now - last, 100);
+    last = now;
+    if (spinning && !map.isMoving() && map.getZoom() < 3.2) {
+      const c = map.getCenter();
+      map.jumpTo({ center: [c.lng + dt * 0.0035, c.lat] });
+    }
+    requestAnimationFrame(spin);
+  }
+  requestAnimationFrame(spin);
+  let userMoving = false;
+  const pause = () => {
+    spinning = false;
+    clearTimeout(idleTimer);
+  };
+  for (const ev of ["mousedown", "touchstart", "wheel", "dragstart"]) map.on(ev, pause);
+  // Only gestures carry an originalEvent; camera animations we start ourselves don't.
+  map.on("movestart", (e) => {
+    if (e.originalEvent) userMoving = true;
+  });
+  map.on("moveend", () => {
+    if (!userMoving) return;
+    userMoving = false;
+    handlers.onUserMoveEnd?.(map.getCenter(), map.getZoom());
+  });
+  // Ripples describe whole countries, so hide them once you're down at city level.
+  map.on("zoom", () => {
+    container.classList.toggle("street-level", map.getZoom() > 6.5);
+    container.classList.toggle("zoomed", map.getZoom() > 3);
+  });
+
+  /* public API */
+  return {
+    map,
+    ready,
+
+    resumeSpinSoon(ms = 6000) {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => (spinning = true), ms);
+    },
+    stopSpin: pause,
+
+    setPadding(p) {
+      padding = { ...padding, ...p };
+      map.easeTo({ padding, duration: 450 });
+    },
+
+    setCountries(features) {
+      features.forEach((f, i) => {
+        f.id = i;
+        countryIds.set(f.properties.iso, i);
+      });
+      map.getSource("countries").setData({ type: "FeatureCollection", features });
+    },
+
+    setCountryState(iso, stateObj) {
+      if (countryIds.has(iso)) map.setFeatureState({ source: "countries", id: countryIds.get(iso) }, stateObj);
+    },
+
+    flyToCountry(bounds) {
+      map.fitBounds(bounds, { padding: { top: 70, bottom: 70, left: 70, right: 70 + padding.right }, maxZoom: 5, duration: 1500, pitch: 0, bearing: 0 });
+    },
+
+    flyToBuilding(lng, lat) {
+      map.flyTo({ center: [lng, lat], zoom: 16.6, pitch: 58, bearing: -18, duration: 3800, essential: true });
+    },
+
+    zoomOut() {
+      map.easeTo({ zoom: Math.min(map.getZoom(), initialZoom(container)), pitch: 0, bearing: 0, duration: 1100 });
+    },
+
+    setLinks(from, links, highlightIso) {
+      map.getSource("links")?.setData({
+        type: "FeatureCollection",
+        features: links.map((l) => ({
+          type: "Feature",
+          properties: { iso: l.iso, weight: l.weight, highlight: l.iso === highlightIso },
+          geometry: { type: "LineString", coordinates: greatCircle([from.lng, from.lat], [l.lng, l.lat]) },
+        })),
+      });
+    },
+
+    setBanks(banks) {
+      map.getSource("banks").setData({
+        type: "FeatureCollection",
+        features: banks.map((b) => ({ type: "Feature", properties: b, geometry: { type: "Point", coordinates: [b.lng, b.lat] } })),
+      });
+    },
+
+    // Steady ripples for countries with news in the last 2 hours.
+    setRipples(list) {
+      const keep = new Set();
+      for (const r of list) {
+        keep.add(r.iso);
+        let marker = ripples.get(r.iso);
+        if (!marker) {
+          const el = document.createElement("div");
+          el.className = "ripple";
+          el.innerHTML = "<i></i><i></i><b></b>";
+          marker = new Marker({ element: el, opacityWhenCovered: "0" }).setLngLat([r.lng, r.lat]).addTo(map);
+          ripples.set(r.iso, marker);
+        }
+        const el = marker.getElement();
+        el.style.setProperty("--a", r.alpha.toFixed(2));
+        el.style.setProperty("--p", `${Math.round(r.period)}ms`);
+        el.style.setProperty("--s", `${Math.round(r.size)}px`);
+      }
+      for (const [iso, marker] of ripples) {
+        if (!keep.has(iso)) {
+          marker.remove();
+          ripples.delete(iso);
+        }
+      }
+    },
+
+    // A one-off pulse (and optional headline bubble) for a brand-new story.
+    burst(lng, lat, bubble) {
+      const el = document.createElement("div");
+      el.className = "burst";
+      const marker = new Marker({ element: el, opacityWhenCovered: "0" }).setLngLat([lng, lat]).addTo(map);
+      setTimeout(() => marker.remove(), 2200);
+      if (!bubble) return;
+      const b = document.createElement("div");
+      b.className = "bubble-anchor";
+      b.innerHTML = `<div class="bubble">${bubble}</div>`;
+      const bm = new Marker({ element: b, anchor: "bottom", offset: [0, -10], opacityWhenCovered: "0" }).setLngLat([lng, lat]).addTo(map);
+      setTimeout(() => bm.remove(), 6000);
+    },
+
+    popup(lng, lat, html) {
+      return new Popup({ closeButton: true, maxWidth: "300px", className: "bank-popup", offset: 12 })
+        .setLngLat([lng, lat])
+        .setHTML(html)
+        .addTo(map);
+    },
+  };
+}
