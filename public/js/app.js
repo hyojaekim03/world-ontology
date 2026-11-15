@@ -1,5 +1,5 @@
 import { COUNTRY_META, STOP_PHRASES, BLOCKED_DEFAULT_NAMES } from "./countries.js";
-import { createWorldMap, RED } from "./map.js";
+import { createWorldMap, RED, BANK_SVG } from "./map.js";
 
 const LIVE_POLL_MS = 60_000;
 const ARRIVAL_MS = 2_500;
@@ -20,13 +20,18 @@ const SECTION_LABELS = {
 // Natural Earth codes that differ from ISO 3166 (used by the central bank data).
 const ISO_FROM_NE = { PSX: "PSE", SDS: "SSD" };
 
+// Map labels: the names people actually use, kept short enough to sit on the map.
 const BANK_SHORT = {
-  USA: "Fed", EUR: "ECB", GBR: "Bank of England", JPN: "Bank of Japan", CHN: "PBoC",
-  IND: "RBI", CHE: "SNB", CAN: "Bank of Canada", AUS: "RBA", DEU: "Bundesbank",
+  USA: "Federal Reserve", EUR: "European Central Bank", GBR: "Bank of England", JPN: "Bank of Japan",
+  CHN: "People's Bank of China", IND: "Reserve Bank of India", CHE: "Swiss National Bank",
+  CAN: "Bank of Canada", AUS: "Reserve Bank of Australia", DEU: "Bundesbank",
   FRA: "Banque de France", ITA: "Banca d'Italia", ESP: "Banco de España", KOR: "Bank of Korea",
-  BRA: "Banco Central", MEX: "Banxico", RUS: "Bank of Russia", TUR: "CBRT", ZAF: "SARB",
-  SAU: "SAMA", NZL: "RBNZ", SWE: "Riksbank", NOR: "Norges Bank",
+  BRA: "Central Bank of Brazil", MEX: "Bank of Mexico", RUS: "Bank of Russia", TUR: "Central Bank of Türkiye",
+  ZAF: "South African Reserve Bank", SAU: "Saudi Central Bank", NZL: "Reserve Bank of New Zealand",
+  SWE: "Riksbank", NOR: "Norges Bank",
 };
+// A rate move counts as "recent" (Raised / Cut rather than On hold) for this long.
+const RECENT_MOVE_DAYS = 183;
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -156,7 +161,10 @@ function count(v) {
 }
 
 const pct = (v) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`);
-const rateText = (v) => `${+v.toFixed(3)}%`;
+// BIS reports the Fed's target range as its midpoint; people know it as the range.
+const rateText = (v, bis) => (bis === "US" ? `${(v - 0.125).toFixed(2)}–${(v + 0.125).toFixed(2)}%` : `${+v.toFixed(2)}%`);
+const pointsText = (v) => `${+Math.abs(v).toFixed(2)} ${Math.abs(v) === 1 ? "point" : "points"}`;
+const monthText = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", year: "numeric" });
 const dateText = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 function ago(ts) {
@@ -206,7 +214,7 @@ const world = createWorldMap($("globe"), {
   bankTooltip: (props) => {
     const bank = state.banks.get(props.id);
     const rate = bank?.rate;
-    return `<div>${esc(bank?.name)}</div><div class="tip-sub">${rate ? `Policy rate ${rateText(rate.rate)}` : "Central bank"} · click for details</div>`;
+    return `<div>${esc(bank?.name)}</div><div class="tip-sub">${rate ? `Interest rate ${rateText(rate.rate, bank.bis)}` : "Central bank"} · click for details</div>`;
   },
 });
 
@@ -396,10 +404,12 @@ async function loadBanks() {
   world.setBanks(
     [...state.banks.values()].map((b) => {
       const props = { id: b.iso3, short: BANK_SHORT[b.iso3] ?? b.name, lng: b.lng, lat: b.lat };
-      // Euro members all carry the ECB rate; label it once, on the ECB itself.
-      if (b.rate && !b.rate_setter) {
+      if (b.rate) {
+        const move = rateMove(b.rate, b.bis);
         props.rate = b.rate.rate;
-        props.rateText = rateText(b.rate.rate);
+        props.rateText = rateText(b.rate.rate, b.bis);
+        if (move.dir) Object.assign(props, { dir: move.dir, arrow: move.dir === "up" ? "▲" : "▼" });
+        if (b.rate_setter) props.via = "ECB";
       }
       return props;
     }),
@@ -411,26 +421,33 @@ function bankFor(iso) {
   return state.banks.get(ISO_FROM_NE[iso] ?? iso);
 }
 
-function rateChangeHtml(rate) {
+// Plain-language summary of the latest rate decision.
+function rateMove(rate, bis) {
   if (!rate.changed || rate.previous == null) {
-    return `<div class="delta up">Unchanged since at least ${dateText(rate.since)}</div>`;
+    return { dir: null, status: "On hold", line: `No change since at least ${monthText(rate.since)}` };
   }
-  const bp = Math.round((rate.rate - rate.previous) * 100);
-  const dir = bp > 0 ? "up" : "down";
-  return `<div class="delta ${dir}">${bp > 0 ? "▲ +" : "▼ "}${bp} bp on ${dateText(rate.changed)} (from ${rateText(rate.previous)})</div>`;
+  const diff = rate.rate - rate.previous;
+  const verb = diff > 0 ? "raised" : "cut";
+  const recent = (Date.now() - Date.parse(rate.changed)) / 864e5 <= RECENT_MOVE_DAYS;
+  return {
+    dir: recent ? (diff > 0 ? "up" : "down") : null,
+    status: recent ? (diff > 0 ? "Raised" : "Cut") : "On hold",
+    line: `Last change: ${verb} by ${pointsText(diff)} on ${dateText(rate.changed)}, from ${rateText(rate.previous, bis)}`,
+  };
 }
 
-function rateHeroHtml(bank, rate, label) {
-  const history = rate.history.map((h) => h.rate);
-  return `
-    <div class="econ-hero">
-      <div>
-        <div class="econ-label">${esc(label)}</div>
-        <div class="econ-big">${rateText(rate.rate)}</div>
-        ${rateChangeHtml(rate)}
-      </div>
-      ${sparkline(history, rate.history[0].month.slice(0, 4), `${bank.name} policy rate`)}
-    </div>`;
+function yearAgoText(rate, bis) {
+  const last = rate.history.at(-1)?.month;
+  if (!last) return "";
+  const [y, m] = last.split("-");
+  const then = rate.history.find((h) => h.month === `${+y - 1}-${m}`);
+  if (!then) return "";
+  return then.rate === rate.rate ? "Same as a year ago" : `A year ago: ${rateText(then.rate, bis)}`;
+}
+
+function statusChip(move) {
+  const arrow = move.dir === "up" ? "▲ " : move.dir === "down" ? "▼ " : "";
+  return `<span class="cb-chip ${move.dir ?? "hold"}">${arrow}${move.status}</span>`;
 }
 
 function renderCentralBank(c) {
@@ -441,19 +458,45 @@ function renderCentralBank(c) {
   }
   const ecb = state.banks.get("EUR");
   const rate = bank.rate;
-  const where = [bank.hq, bank.precision === "city" ? "city-level location" : null].filter(Boolean).join(" · ");
+  const where = [bank.hq, bank.precision === "city" ? "approximate location" : null].filter(Boolean).join(" · ");
+  const head = `
+    <div class="cb-head">
+      ${BANK_SVG}
+      <div>
+        <div class="cb-name">${esc(bank.name)}</div>
+        ${where ? `<div class="cb-where">${esc(where)}</div>` : ""}
+      </div>
+    </div>`;
+  let body = '<p class="empty">Interest rate data isn\'t available for this central bank yet.</p>';
+  if (rate) {
+    const move = rateMove(rate, bank.bis);
+    const yearAgo = yearAgoText(rate, bank.bis);
+    const explain = bank.rate_setter
+      ? `${esc(c.name)} uses the euro, so its interest rate is set by the European Central Bank for the whole euro area. Its own central bank carries out that policy at home.`
+      : "This is the rate the central bank charges banks to borrow. It steers what people pay on mortgages and loans, and what they earn on savings.";
+    body = `
+      <div class="econ-hero">
+        <div>
+          <div class="econ-label">Interest rate${bank.rate_setter ? " · euro area" : ""}</div>
+          <div class="cb-rate-row"><span class="econ-big">${rateText(rate.rate, bank.bis)}</span>${statusChip(move)}</div>
+        </div>
+        ${sparkline(rate.history.map((h) => h.rate), rate.history[0].month.slice(0, 4), `${bank.name} interest rate since ${rate.history[0].month.slice(0, 4)}`)}
+      </div>
+      <div class="cb-facts">
+        <div>${esc(move.line)}</div>
+        ${yearAgo ? `<div>${esc(yearAgo)}</div>` : ""}
+      </div>
+      <p class="cb-explain">${explain}</p>
+      <div class="cb-asof mono">Updated ${dateText(rate.as_of)} · Source: BIS</div>`;
+  }
   $("p-bank").innerHTML = `
-    <div class="cb-name">${esc(bank.name)}</div>
-    ${rate
-      ? rateHeroHtml(bank, rate, bank.rate_setter ? `Policy rate · set by the ${bank.rate_setter}` : "Policy rate")
-      : '<p class="empty">This central bank isn\'t covered by the BIS policy-rate dataset.</p>'}
-    ${rate ? `<div class="cb-asof mono">As of ${dateText(rate.as_of)} · BIS</div>` : ""}
+    ${head}
+    ${body}
     <div class="cb-actions">
       <button class="cb-btn" data-fly-bank="${esc(bank.iso3)}">View the building</button>
       ${bank.rate_setter && ecb ? '<button class="cb-btn ghost" data-fly-bank="EUR">View the ECB</button>' : ""}
       ${bank.website ? `<a class="cb-link mono" href="${esc(bank.website)}" target="_blank" rel="noopener">Website ↗</a>` : ""}
-    </div>
-    ${where ? `<div class="cb-where mono">${esc(where)}</div>` : ""}`;
+    </div>`;
 }
 
 function openBankPopup(id) {
@@ -461,12 +504,15 @@ function openBankPopup(id) {
   if (!bank) return;
   const rate = bank.rate;
   const countryIso = [...state.countries.keys()].find((iso) => (ISO_FROM_NE[iso] ?? iso) === bank.iso3);
+  const move = rate && rateMove(rate, bank.bis);
+  const yearAgo = rate && yearAgoText(rate, bank.bis);
   world.popup(bank.lng, bank.lat, `
-    <div class="pop-name">${esc(bank.name)}</div>
+    <div class="pop-head">${BANK_SVG}<div class="pop-name">${esc(bank.name)}</div></div>
     ${rate
-      ? `<div class="pop-rate">${rateText(rate.rate)}</div>${rateChangeHtml(rate)}
-         ${bank.rate_setter ? `<div class="pop-note">Rate set by the ${esc(bank.rate_setter)}</div>` : ""}`
-      : '<div class="pop-note">Policy rate not in the BIS dataset</div>'}
+      ? `<div class="econ-label">Interest rate${bank.rate_setter ? " · set by the ECB" : ""}</div>
+         <div class="cb-rate-row"><span class="pop-rate">${rateText(rate.rate, bank.bis)}</span>${statusChip(move)}</div>
+         <div class="cb-facts"><div>${esc(move.line)}</div>${yearAgo ? `<div>${esc(yearAgo)}</div>` : ""}</div>`
+      : '<div class="pop-note">Interest rate data isn\'t available for this central bank yet.</div>'}
     <div class="cb-actions">
       <button class="cb-btn" data-fly-bank="${esc(bank.iso3)}">View the building</button>
       ${countryIso ? `<button class="cb-btn ghost" data-iso="${countryIso}">Open ${esc(state.countries.get(countryIso).name)}</button>` : ""}

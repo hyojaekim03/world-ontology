@@ -36,9 +36,11 @@ the briefing box explains how to enable it.
   OpenStreetMap vector tiles. Roads appear around zoom 5, street names and 3D
   buildings from zoom 13, house numbers from zoom 17.
 - **Central banks**: 185 central banks pinned at their headquarters (153 at the
-  exact building, the rest at city level). Banks with a published policy rate
-  are cream dots labelled with the current rate; click one for a popup or fly
-  down to its building. Euro area members show the ECB's rate.
+  exact building, the rest at city level), each marked with a bank badge so it
+  stands apart from city labels. Banks with rate data get a cream badge and a
+  label like "Interest rate 3.75–4.00% ▲" (▲ raised / ▼ cut in the last six
+  months); the rest are gray. Click one for a plain-language popup or fly down
+  to its building. Euro area members show the ECB's rate.
 - **Live wire** (bottom left, collapsible): the 5 newest headlines, newest first.
 - **Country panel**: click a country, search for it, or zoom in close and it
   opens automatically.

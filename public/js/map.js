@@ -11,6 +11,7 @@ const LINK = "rgb(176,170,156)";
 const LABEL = "#d9d5ca";
 const LABEL_MUTED = "#8d897f";
 const HALO = "#060606";
+export const RATE_DOWN = "#5fae7b";
 
 // Country shading fades out as the basemap's own detail takes over.
 const COUNTRY_FADE = ["interpolate", ["linear"], ["zoom"], 0, 1, 4.5, 0.92, 6.5, 0];
@@ -185,26 +186,36 @@ const STYLE = {
         "text-opacity": ["interpolate", ["linear"], ["zoom"], 2.5, 0, 3.2, 1],
       },
     },
+    // Central banks: a bank badge that is always shown, plus a two-line label
+    // ("Federal Reserve" / "Interest rate 3.75–4.00% ▲") once you zoom in a little.
     {
-      id: "banks", type: "circle", source: "banks",
-      paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 1, 2.4, 6, 4.5, 15, 7],
-        "circle-color": ["case", ["has", "rate"], "#f1ede2", "#7d7a72"],
-        "circle-stroke-color": "#000",
-        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 1, 0.8, 15, 2.5],
+      id: "banks", type: "symbol", source: "banks",
+      layout: {
+        "icon-image": ["case", ["has", "rate"], "bank", "bank-muted"],
+        "icon-size": ["interpolate", ["linear"], ["zoom"],
+          ...[[1, 0.42], [4, 0.62], [8, 0.82], [15, 1]].flatMap(([z, s]) => [z, ["case", ["has", "rate"], s, s * 0.78]])],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
       },
     },
     {
       id: "banks-label", type: "symbol", source: "banks", minzoom: 3.2,
       layout: {
         "text-field": ["format",
-          ["get", "short"], { "font-scale": 1 },
-          ["case", ["has", "rate"], ["concat", "  ", ["get", "rateText"]], ""], { "text-color": RED, "text-font": ["literal", ["Noto Sans Bold"]] }],
+          ["get", "short"], {},
+          ["case", ["has", "rate"], "\nInterest rate ", ""], { "text-color": "#a9a59a", "font-scale": 0.92 },
+          ["case", ["has", "rate"], ["get", "rateText"], ""], { "text-font": ["literal", ["Noto Sans Bold"]], "font-scale": 0.92 },
+          ["case", ["has", "arrow"], ["concat", " ", ["get", "arrow"]], ""],
+          { "text-color": ["match", ["get", "dir"], "up", RED, "down", RATE_DOWN, LABEL], "font-scale": 0.8 },
+          ["case", ["has", "via"], ["concat", " (", ["get", "via"], ")"], ""], { "text-color": "#a9a59a", "font-scale": 0.92 }],
         "text-font": ["Noto Sans Regular"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 3.2, 9, 15, 13],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 3.2, 11.5, 15, 14],
         "text-anchor": "left",
-        "text-offset": [0.9, 0],
+        "text-justify": "left",
+        "text-line-height": 1.25,
+        "text-offset": [1.35, 0],
         "text-optional": true,
+        "symbol-sort-key": ["case", ["has", "rate"], 0, 1],
       },
       paint: { "text-color": "#f1ede2", "text-halo-color": HALO, "text-halo-width": 1.4 },
     },
@@ -244,6 +255,39 @@ function greatCircle([lng1, lat1], [lng2, lat2], steps = 64) {
   return coords;
 }
 
+/* ---------- bank badge ---------- */
+
+// The same classical-bank pictogram is used in the panel and popup as inline SVG.
+export const BANK_SVG = `<svg class="bank-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 21.5 7.5v1.6h-19V7.5Z"/><rect x="4.2" y="10.4" width="2.2" height="7.4"/><rect x="8.6" y="10.4" width="2.2" height="7.4"/><rect x="13.2" y="10.4" width="2.2" height="7.4"/><rect x="17.6" y="10.4" width="2.2" height="7.4"/><rect x="2.5" y="18.8" width="19" height="2.4"/></svg>`;
+
+function bankBadge(fill, ink) {
+  const ratio = 2, size = 28 * ratio;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const r = 7 * ratio, inset = 1.5 * ratio;
+  ctx.beginPath();
+  ctx.roundRect(inset, inset, size - inset * 2, size - inset * 2, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = 1.5 * ratio;
+  ctx.strokeStyle = "#000";
+  ctx.stroke();
+  // Pictogram drawn on the SVG's 24-unit grid, scaled into the badge.
+  const s = (size * 0.6) / 24, o = size * 0.2;
+  ctx.save();
+  ctx.translate(o, o);
+  ctx.scale(s, s);
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.moveTo(12, 2.5); ctx.lineTo(21.5, 7.5); ctx.lineTo(21.5, 9.1); ctx.lineTo(2.5, 9.1); ctx.lineTo(2.5, 7.5); ctx.closePath();
+  ctx.fill();
+  for (const x of [4.2, 8.6, 13.2, 17.6]) ctx.fillRect(x, 10.4, 2.2, 7.4);
+  ctx.fillRect(2.5, 18.8, 19, 2.4);
+  ctx.restore();
+  return { image: ctx.getImageData(0, 0, size, size), options: { pixelRatio: ratio } };
+}
+
 /* ---------- the map ---------- */
 
 // Globe diameter is ~355px at zoom 1.55 with this center; aim for ~72% of the short side.
@@ -272,6 +316,10 @@ export function createWorldMap(container, handlers) {
   let padding = { top: 0, bottom: 0, left: 0, right: 0 };
 
   map.on("style.load", () => {
+    for (const [id, fill, ink] of [["bank", "#f1ede2", "#111"], ["bank-muted", "#5c5a54", "#1a1a1a"]]) {
+      const { image, options } = bankBadge(fill, ink);
+      if (!map.hasImage(id)) map.addImage(id, image, options);
+    }
     for (const id of OVERLAY_SOURCES) map.addSource(id, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     const order = ALL_LAYERS.map((l) => l.id);
     for (const layer of OVERLAY_LAYERS) {
@@ -286,7 +334,7 @@ export function createWorldMap(container, handlers) {
   container.appendChild(tip);
 
   map.on("mousemove", (e) => {
-    const bank = map.queryRenderedFeatures(e.point, { layers: ["banks"] })[0];
+    const bank = map.queryRenderedFeatures(e.point, { layers: ["banks", "banks-label"] })[0];
     const country = map.getZoom() < 6.5 ? map.queryRenderedFeatures(e.point, { layers: ["countries-fill"] })[0] : null;
     const iso = country?.properties.iso ?? null;
     if (iso !== hoveredIso) {
@@ -309,7 +357,7 @@ export function createWorldMap(container, handlers) {
   for (const ev of ["mouseout", "click", "dragstart", "zoomstart"]) map.on(ev, () => tip.classList.remove("on"));
 
   map.on("click", (e) => {
-    const bank = map.queryRenderedFeatures(e.point, { layers: ["banks"] })[0];
+    const bank = map.queryRenderedFeatures(e.point, { layers: ["banks", "banks-label"] })[0];
     if (bank) return handlers.onBankClick?.(bank.properties);
     const country = map.getZoom() < 6.5 ? map.queryRenderedFeatures(e.point, { layers: ["countries-fill"] })[0] : null;
     if (country) handlers.onCountryClick?.(country.properties.iso);

@@ -166,6 +166,7 @@ body.panel-open .search { right: calc(var(--panel-w) + 32px); }
 
 .hint {
   position: fixed; bottom: 46px; right: 20px; z-index: 5; margin: 0;
+  padding: 5px 11px; border-radius: 999px; background: rgba(250, 249, 245, 0.88);
   color: var(--muted); transition: opacity 0.3s;
 }
 body.panel-open .hint, #globe.zoomed ~ .hint { opacity: 0; }
@@ -260,13 +261,33 @@ body.panel-open .maplibregl-ctrl-bottom-right { margin-right: var(--panel-w); }
 }
 .bank-popup .maplibregl-popup-tip { border-top-color: var(--ink) !important; border-bottom-color: var(--ink) !important; }
 .bank-popup .maplibregl-popup-close-button { font-size: 16px; padding: 2px 7px; color: var(--muted); }
-.pop-name { font-family: var(--serif); font-size: 20px; line-height: 1.15; margin-right: 18px; }
-.pop-rate { font-family: var(--serif); font-size: 34px; line-height: 1.1; margin-top: 6px; }
-.pop-note { font: 11px var(--mono); color: var(--muted); margin-top: 4px; }
+.pop-head { display: flex; align-items: center; gap: 10px; margin: 0 18px 10px 0; }
+.pop-name { font-family: var(--serif); font-size: 20px; line-height: 1.15; }
+.pop-rate { font-family: var(--serif); font-size: 34px; line-height: 1.1; }
+.pop-note { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+/* Bank pictogram, matching the badge on the map */
+.bank-ico {
+  flex: none; width: 30px; height: 30px; padding: 5px; box-sizing: border-box;
+  fill: var(--bg); background: var(--ink); border-radius: 7px;
+}
+.hint .bank-ico { width: 15px; height: 15px; padding: 2px; border-radius: 4px; vertical-align: -3px; }
 
 /* Central bank block in the panel */
-.cb-name { font-family: var(--serif); font-size: 22px; line-height: 1.2; margin-bottom: 10px; }
-.cb-asof, .cb-where { font-size: 10px; color: var(--muted); margin-top: 8px; }
+.cb-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.cb-name { font-family: var(--serif); font-size: 22px; line-height: 1.15; }
+.cb-where { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.cb-rate-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
+.cb-chip {
+  padding: 3px 9px; border-radius: 999px;
+  font: 500 11px var(--sans); white-space: nowrap;
+  background: #ecebe5; color: var(--ink-2);
+}
+.cb-chip.up { background: rgba(229, 38, 27, 0.1); color: var(--red); }
+.cb-chip.down { background: rgba(47, 133, 77, 0.12); color: #2f854d; }
+.cb-facts { margin-top: 10px; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.cb-explain { margin: 10px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.cb-asof { font-size: 10px; color: var(--muted); margin-top: 8px; }
 .cb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .cb-btn {
   padding: 7px 12px;
