@@ -30,6 +30,13 @@ USER_AGENT = "Mozilla/5.0 (WorldOntology; personal news globe)"
 GNEWS_SEARCH = "https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
 GNEWS_TOPIC = "https://news.google.com/rss/headlines/section/topic/{topic}?hl=en-US&gl=US&ceid=US:en"
 LIVE_TOPICS = ["WORLD", "BUSINESS", "NATION", "TECHNOLOGY"]
+# Topic feeds lag by hours; time-boxed searches surface what broke recently.
+LIVE_SEARCHES = [
+    "world when:2h",
+    "(government OR president OR minister OR election) when:2h",
+    "(economy OR market OR trade OR tariffs) when:2h",
+    "(war OR military OR attack OR strike) when:2h",
+]
 
 SECTIONS = {
     "politics": "(politics OR election OR government OR parliament OR president OR minister)",
@@ -160,18 +167,20 @@ def country_news(name: str) -> dict:
 
 
 def live_feed() -> dict:
-    def topic(t):
+    def feed(url):
         try:
-            return parse_rss(http_get(GNEWS_TOPIC.format(topic=t)))
+            return parse_rss(http_get(url))
         except Exception:  # noqa: BLE001
             return []
 
+    urls = [GNEWS_TOPIC.format(topic=t) for t in LIVE_TOPICS]
+    urls += [GNEWS_SEARCH.format(q=urllib.parse.quote(q)) for q in LIVE_SEARCHES]
     merged: dict[str, dict] = {}
-    for items in pool.map(topic, LIVE_TOPICS):
+    for items in pool.map(feed, urls):
         for item in items:
             merged.setdefault(item["id"], item)
     items = sorted(merged.values(), key=lambda i: i["published"] or 0, reverse=True)
-    return {"fetched": time.time(), "items": items[:150]}
+    return {"fetched": time.time(), "items": items[:300]}
 
 
 def imf_indicator(code: str, scale: float) -> dict[str, list[dict]]:

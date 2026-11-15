@@ -28,10 +28,13 @@
     <datalist id="country-list"></datalist>
   </div>
 
-  <section class="wire" aria-label="Live news wire">
+  <section class="wire" id="wire" aria-label="Live news wire">
     <div class="wire-head mono">
       <span>Live wire</span>
-      <span class="muted" id="wire-updated"></span>
+      <span class="wire-right">
+        <span class="muted" id="wire-updated"></span>
+        <button class="wire-toggle" id="wire-toggle" aria-label="Collapse live wire" aria-expanded="true">–</button>
+      </span>
     </div>
     <ol id="wire-list"></ol>
   </section>

@@ -4,9 +4,13 @@ const RED = "#e5261b";
 const CAP = "#101010";
 const CAP_HOVER = "#2a2a2a";
 const CAP_SELECTED = "#3a0b08";
+const CAP_LINKED = "#26231f";
+const LINK = "176,170,156";
 const LIVE_POLL_MS = 60_000;
-const DRIP_MS = 2_600;
-const HEAT_DECAY_MS = 15_000;
+const ARRIVAL_MS = 2_500;
+const FLASH_MS = 6_000;
+const RECENT_S = 2 * 3600;
+const WIRE_SIZE = 5;
 const ZOOM_SELECT_ALTITUDE = 1.15;
 
 const SECTION_LABELS = {
@@ -26,15 +30,17 @@ const state = {
   features: [],
   hovered: null,
   selected: null,
-  heat: new Map(), // iso -> timestamp of most recent ping
-  mentions: new Map(), // iso -> live mentions this session
-  seen: new Set(),
-  queue: [],
-  wire: [],
-  rings: [],
+  live: new Map(), // headline id -> item tagged with countries
+  recent: new Map(), // iso -> { n, age } for headlines in the last RECENT_S
+  flash: new Map(), // iso -> timestamp of a newly arrived headline
+  arrivals: [],
+  ripples: new Map(), // iso -> ring object (kept stable so animations don't restart)
+  bursts: [],
   bubbles: [],
-  liveArcs: [],
+  freshIds: new Set(),
   selectionArcs: [],
+  linked: new Set(),
+  highlight: null,
   newsCache: new Map(),
   activeTab: "all",
 };
@@ -172,33 +178,28 @@ const globe = Globe({ animateIn: true })(globeEl)
   .polygonsTransitionDuration(220)
   .polygonLabel((f) => {
     const c = state.countries.get(f.__iso);
-    const n = state.mentions.get(f.__iso);
-    return `<div>${esc(c.name)}</div><div class="tip-sub">${n ? `${n} live ${n === 1 ? "story" : "stories"} · ` : ""}click to explore</div>`;
+    const n = state.recent.get(f.__iso)?.n;
+    return `<div>${esc(c.name)}</div><div class="tip-sub">${n ? `${n} ${n === 1 ? "story" : "stories"} in the last 2h · ` : ""}click to explore</div>`;
   })
   .onPolygonHover((f) => {
     state.hovered = f?.__iso ?? null;
     globeEl.style.cursor = f ? "pointer" : "grab";
+    setHighlight(state.linked.has(state.hovered) ? state.hovered : null);
     refreshPolygons();
   })
   .onPolygonClick((f) => selectCountry(f.__iso, { fly: true }))
-  .ringColor(() => (t) => `rgba(229,38,27,${Math.max(0, 1 - t)})`)
+  .ringColor((r) => (t) => `rgba(229,38,27,${(r.alpha * (1 - t)).toFixed(3)})`)
   .ringMaxRadius((r) => r.radius)
-  .ringPropagationSpeed(2.2)
-  .ringRepeatPeriod(700)
+  .ringPropagationSpeed((r) => r.speed)
+  .ringRepeatPeriod((r) => r.period)
   .ringAltitude(0.012)
-  .pointColor(() => RED)
-  .pointAltitude((p) => 0.01 + Math.min(p.n, 12) * 0.012)
-  .pointRadius(0.22)
-  .pointsMerge(false)
-  .pointLabel((p) => `${esc(p.name)} · ${p.n} live`)
-  .onPointClick((p) => selectCountry(p.iso, { fly: true }))
-  .arcColor((a) => a.colors)
-  .arcStroke((a) => a.stroke)
-  .arcAltitudeAutoScale(0.28)
-  .arcDashLength(0.5)
-  .arcDashGap(0.25)
-  .arcDashAnimateTime(2200)
-  .arcsTransitionDuration(400)
+  .arcColor(arcColor)
+  .arcStroke((a) => (a.iso === state.highlight ? 0.7 : a.stroke))
+  .arcAltitudeAutoScale(0.22)
+  .arcDashLength(1)
+  .arcDashGap(0)
+  .arcDashAnimateTime(0)
+  .arcsTransitionDuration(0)
   .htmlElement((b) => {
     // The renderer owns the outer element's transform, so animate an inner one.
     const el = document.createElement("div");
@@ -222,12 +223,29 @@ globe.pointOfView({ lat: 22, lng: 10, altitude: 2.4 });
 
 function capColor(f) {
   const iso = f.__iso;
-  const base = iso === state.selected?.iso ? CAP_SELECTED : iso === state.hovered ? CAP_HOVER : CAP;
-  const t = state.heat.get(iso);
-  if (!t) return base;
-  const k = Math.exp(-(Date.now() - t) / (HEAT_DECAY_MS / 4));
-  if (k < 0.02) return base;
-  return mix(base, RED, k * 0.75);
+  const base = iso === state.selected?.iso ? CAP_SELECTED
+    : iso === state.hovered ? CAP_HOVER
+    : state.linked.has(iso) ? CAP_LINKED
+    : CAP;
+  // A faint, steady tint for anything that broke in the last two hours, plus a
+  // brief brighter flash when a new headline arrives.
+  const recent = state.recent.get(iso);
+  const tint = recent ? 0.14 * (1 - recent.age / RECENT_S) : 0;
+  const flashAt = state.flash.get(iso);
+  const flash = flashAt ? 0.6 * Math.exp(-(Date.now() - flashAt) / (FLASH_MS / 4)) : 0;
+  const k = Math.max(tint, flash);
+  return k < 0.02 ? base : mix(base, RED, k);
+}
+
+function arcColor(a) {
+  if (a.iso === state.highlight) return ["rgba(229,38,27,0.95)", "rgba(229,38,27,0.95)"];
+  return [`rgba(${LINK},${0.45 + 0.4 * a.weight})`, `rgba(${LINK},${0.2 + 0.3 * a.weight})`];
+}
+
+function setHighlight(iso) {
+  if (iso === state.highlight) return;
+  state.highlight = iso;
+  globe.arcColor(arcColor).arcStroke(globe.arcStroke());
 }
 
 function mix(a, b, k) {
@@ -240,10 +258,10 @@ function refreshPolygons() {
   globe.polygonCapColor(capColor).polygonAltitude(globe.polygonAltitude());
 }
 
-// Re-tint every second while any country is still glowing from a recent ping.
+// Re-tint every second while a new-arrival flash is fading.
 setInterval(() => {
   const now = Date.now();
-  if ([...state.heat.values()].some((t) => now - t < HEAT_DECAY_MS)) refreshPolygons();
+  if ([...state.flash.values()].some((t) => now - t < FLASH_MS)) refreshPolygons();
 }, 1000);
 
 function resize() {
@@ -276,98 +294,125 @@ function checkZoomSelect() {
   if (c && c.iso !== state.selected?.iso) selectCountry(c.iso, { fly: false });
 }
 
-/* ---------- live layer: rings, bubbles, dots, arcs ---------- */
+/* ---------- live layer: ripples for the last 2h, pulses for new arrivals ---------- */
 
-function ping(iso, item) {
+const ageOf = (item) => (item.published ? Date.now() / 1000 - item.published : Infinity);
+
+function updateRecent() {
+  state.recent = new Map();
+  for (const item of state.live.values()) {
+    const age = ageOf(item);
+    if (age > RECENT_S) continue;
+    for (const iso of item.countries) {
+      const r = state.recent.get(iso) ?? { n: 0, age };
+      r.n += 1;
+      r.age = Math.min(r.age, age);
+      state.recent.set(iso, r);
+    }
+  }
+
+  // Newer news ripples brighter and a little more often; quiet after 2h.
+  for (const [iso, r] of state.recent) {
+    const c = state.countries.get(iso);
+    const fade = r.age / RECENT_S;
+    const ring = state.ripples.get(iso) ?? { ...c.centroid };
+    ring.radius = 3 + Math.min(r.n, 6) * 0.4 + Math.min(c.size, 6) * 0.25;
+    ring.alpha = 0.85 - fade * 0.55;
+    ring.period = 2600 + fade * 3400;
+    ring.speed = 1.1;
+    state.ripples.set(iso, ring);
+  }
+  for (const iso of state.ripples.keys()) if (!state.recent.has(iso)) state.ripples.delete(iso);
+  renderRings();
+  refreshPolygons();
+  updateStats();
+}
+
+function renderRings() {
+  globe.ringsData([...state.ripples.values(), ...state.bursts]);
+}
+
+function pulse(iso, item) {
   const c = state.countries.get(iso);
   if (!c) return;
-  const now = Date.now();
-  state.heat.set(iso, now);
-  state.mentions.set(iso, (state.mentions.get(iso) || 0) + 1);
+  state.flash.set(iso, Date.now());
 
-  const ring = { ...c.centroid, radius: 4 + Math.min(c.size, 6), born: now };
-  state.rings.push(ring);
-  globe.ringsData(state.rings);
+  const burst = { ...c.centroid, radius: 5 + Math.min(c.size, 6) * 0.5, alpha: 1, period: 900, speed: 3 };
+  state.bursts.push(burst);
+  renderRings();
   setTimeout(() => {
-    state.rings = state.rings.filter((r) => r !== ring);
-    globe.ringsData(state.rings);
-  }, 4200);
+    state.bursts = state.bursts.filter((b) => b !== burst);
+    renderRings();
+  }, 2600);
 
   if (item) {
     const bubble = { ...c.centroid, name: c.name, title: item.title };
-    state.bubbles = [...state.bubbles.slice(-2), bubble];
+    state.bubbles = [...state.bubbles.slice(-1), bubble];
     globe.htmlElementsData(state.bubbles);
     setTimeout(() => {
       state.bubbles = state.bubbles.filter((b) => b !== bubble);
       globe.htmlElementsData(state.bubbles);
     }, 6000);
   }
-
-  updatePoints();
   refreshPolygons();
 }
 
-function updatePoints() {
-  globe.pointsData(
-    [...state.mentions.entries()].map(([iso, n]) => {
-      const c = state.countries.get(iso);
-      return { ...c.centroid, iso, name: c.name, n };
-    }),
-  );
-}
-
-function liveArc(isoA, isoB) {
-  const a = state.countries.get(isoA), b = state.countries.get(isoB);
-  if (!a || !b) return;
-  const arc = {
-    startLat: a.centroid.lat, startLng: a.centroid.lng,
-    endLat: b.centroid.lat, endLng: b.centroid.lng,
-    colors: ["rgba(229,38,27,0.95)", "rgba(229,38,27,0.25)"], stroke: 0.45,
-  };
-  state.liveArcs.push(arc);
-  renderArcs();
-  setTimeout(() => {
-    state.liveArcs = state.liveArcs.filter((x) => x !== arc);
-    renderArcs();
-  }, 7000);
+function nextArrival() {
+  const item = state.arrivals.shift();
+  if (!item) return;
+  item.countries.forEach((iso, i) => setTimeout(() => pulse(iso, i === 0 ? item : null), i * 300));
 }
 
 function renderArcs() {
-  globe.arcsData([...state.selectionArcs, ...state.liveArcs]);
+  globe.arcsData(state.selectionArcs);
 }
 
 /* ---------- live wire ---------- */
 
 async function pollLive(initial = false) {
   try {
-    const res = await fetch("/api/live");
-    const data = await res.json();
-    const fresh = [];
+    const data = await (await fetch("/api/live")).json();
+    const arrived = [];
     for (const item of data.items || []) {
-      if (state.seen.has(item.id)) continue;
-      state.seen.add(item.id);
+      if (state.live.has(item.id)) continue;
       const countries = [...matchCountries(item.title).keys()];
-      if (countries.length) fresh.push({ ...item, countries });
+      if (!countries.length) continue;
+      const tagged = { ...item, countries };
+      state.live.set(item.id, tagged);
+      if (ageOf(tagged) <= RECENT_S) arrived.push(tagged);
     }
-    // Oldest first so the drip plays in chronological order.
-    fresh.sort((a, b) => (a.published || 0) - (b.published || 0));
-    state.queue.push(...(initial ? fresh.slice(-40) : fresh));
-    $("wire-updated").textContent = `updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    arrived.sort((a, b) => (a.published || 0) - (b.published || 0));
+    // On first load only replay the few newest stories; after that every new
+    // story from the last 2h gets its moment.
+    const toPulse = initial ? arrived.slice(-3) : arrived;
+    state.arrivals.push(...toPulse);
+    state.freshIds = new Set(initial ? [] : arrived.map((i) => i.id));
+    $("wire-updated").textContent = `updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
   } catch {
-    $("wire-updated").textContent = "offline — retrying";
+    $("wire-updated").textContent = "offline, retrying";
   }
-  updateStats();
+  updateRecent();
+  renderWire();
 }
 
-function drip() {
-  const item = state.queue.shift();
-  if (!item) return;
-  item.countries.forEach((iso, i) => setTimeout(() => ping(iso, i === 0 ? item : null), i * 250));
-  for (let i = 1; i < item.countries.length && i < 4; i++) liveArc(item.countries[0], item.countries[i]);
-  state.wire.unshift(item);
-  state.wire = state.wire.slice(0, 6);
-  renderWire(item.id);
-  updateStats();
+function renderWire() {
+  const items = [...state.live.values()]
+    .sort((a, b) => (b.published || 0) - (a.published || 0))
+    .slice(0, WIRE_SIZE);
+  $("wire-list").innerHTML = items
+    .map((item) => {
+      const places = item.countries
+        .slice(0, 3)
+        .map((iso) => `<button class="w-place" data-iso="${iso}">${esc(state.countries.get(iso)?.name ?? iso)}</button>`)
+        .join(" · ");
+      const cls = [ageOf(item) <= RECENT_S ? "recent" : "", state.freshIds.has(item.id) ? "fresh" : ""].join(" ");
+      return `
+        <li class="${cls}">
+          <div class="w-meta mono"><span class="w-time">${ago(item.published)}</span>${places}</div>
+          <a class="w-title" href="${esc(item.link)}" target="_blank" rel="noopener" title="${esc(item.title)}">${esc(item.title)}</a>
+        </li>`;
+    })
+    .join("");
 }
 
 function tagsHtml(isos) {
@@ -377,23 +422,16 @@ function tagsHtml(isos) {
     .join("");
 }
 
-function renderWire(freshId) {
-  $("wire-list").innerHTML = state.wire
-    .map((item) => `
-      <li class="${item.id === freshId ? "fresh" : ""}">
-        <span class="w-time mono">${ago(item.published)}</span>
-        <div>
-          <a class="w-title" href="${esc(item.link)}" target="_blank" rel="noopener">${esc(item.title)}</a>
-          <div class="tags">${tagsHtml(item.countries)}</div>
-        </div>
-      </li>`)
-    .join("");
+function updateStats() {
+  const stories = [...state.live.values()].filter((i) => ageOf(i) <= RECENT_S).length;
+  $("live-stats").textContent = `${stories} stories in the last 2h · ${state.recent.size} countries`;
 }
 
-function updateStats() {
-  const signals = [...state.mentions.values()].reduce((a, b) => a + b, 0);
-  $("live-stats").textContent = `${signals} signals · ${state.mentions.size} countries · ${state.queue.length} queued`;
-}
+$("wire-toggle").addEventListener("click", () => {
+  const collapsed = $("wire").classList.toggle("collapsed");
+  $("wire-toggle").textContent = collapsed ? "+" : "–";
+  $("wire-toggle").setAttribute("aria-expanded", String(!collapsed));
+});
 
 document.addEventListener("click", (e) => {
   const tag = e.target.closest("[data-iso]");
@@ -428,6 +466,8 @@ async function selectCountry(iso, { fly }) {
   $("p-tabs").innerHTML = "";
   $("p-news").innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton" style="width:80%"></div>';
   state.selectionArcs = [];
+  state.linked = new Set();
+  state.highlight = null;
   renderArcs();
 
   loadEcon(c).catch(() => {
@@ -443,6 +483,8 @@ async function selectCountry(iso, { fly }) {
 function closePanel() {
   state.selected = null;
   state.selectionArcs = [];
+  state.linked = new Set();
+  state.highlight = null;
   renderArcs();
   document.body.classList.remove("panel-open");
   $("panel").setAttribute("aria-hidden", "true");
@@ -495,7 +537,7 @@ async function loadEcon(c) {
       ${cell("Inflation", last("inflation"), pct)}
       ${cell("Unemployment", last("unemployment"), (v) => `${v.toFixed(1)}%`)}
       ${cell("Population", last("population"), count)}
-      ${cell("Live signals", state.mentions.get(c.iso) ? { value: state.mentions.get(c.iso), year: "this session" } : null, String)}
+      ${cell("Breaking", state.recent.get(c.iso) ? { value: state.recent.get(c.iso).n, year: "stories, last 2h" } : null, String)}
     </div>`;
 }
 
@@ -552,19 +594,25 @@ function renderConnections(c, items) {
   const maxN = top[0][1];
   state.selectionArcs = top.map(([iso, n]) => {
     const o = state.countries.get(iso);
-    const k = n / maxN;
+    const weight = n / maxN;
     return {
+      iso,
+      weight,
       startLat: c.centroid.lat, startLng: c.centroid.lng,
       endLat: o.centroid.lat, endLng: o.centroid.lng,
-      colors: [`rgba(229,38,27,${0.5 + 0.5 * k})`, `rgba(11,11,11,${0.35 + 0.4 * k})`],
-      stroke: 0.25 + 0.6 * k,
+      stroke: 0.18 + 0.35 * weight,
     };
   });
+  state.linked = new Set(top.map(([iso]) => iso));
   renderArcs();
+  refreshPolygons();
   $("p-links").innerHTML = top
     .map(([iso, n]) => `<button class="link-chip" data-iso="${iso}">${esc(state.countries.get(iso).name)}<span class="n">${n}</span></button>`)
     .join("");
 }
+
+$("p-links").addEventListener("mouseover", (e) => setHighlight(e.target.closest("[data-iso]")?.dataset.iso ?? null));
+$("p-links").addEventListener("mouseleave", () => setHighlight(null));
 
 function renderTabs(c) {
   const counts = { all: c.news.length };
@@ -642,9 +690,13 @@ async function boot() {
 
   await pollLive(true);
   setInterval(pollLive, LIVE_POLL_MS);
-  setInterval(drip, DRIP_MS);
-  setTimeout(drip, 600);
-  setInterval(() => renderWire(null), 30_000);
+  setInterval(nextArrival, ARRIVAL_MS);
+  setTimeout(nextArrival, 800);
+  // Ages tick forward between polls, so ripples fade and wire times update.
+  setInterval(() => {
+    updateRecent();
+    renderWire();
+  }, 30_000);
 }
 
 boot();

@@ -17,12 +17,13 @@ Then open http://localhost:8000.
 
 ## What's in the MVP
 
-- **Live globe**: every minute the server pulls Google News world, business,
-  nation and tech headlines. Each headline is matched to the countries it
-  mentions and dripped onto the globe one at a time. A matched country glows
-  red, a ring ripples out, and the headline pops up in a red bubble. Headlines
-  that mention two or more countries draw a short-lived red arc between them.
-- **Live wire** (bottom left): the latest matched headlines with country tags.
+- **Live globe**: every minute the server pulls Google News headlines (topic
+  feeds plus searches limited to the last 2 hours) and matches each one to the
+  countries it mentions. Countries with news from the last 2 hours ripple
+  softly in red; the newer the story, the brighter the ripple. When a brand-new
+  story arrives, its country gets one brief pulse and the headline pops up in a
+  red bubble.
+- **Live wire** (bottom left, collapsible): the 5 newest headlines, newest first.
 - **Country panel**: click a country, search for it, or zoom in close and it
   opens automatically.
   - *Economy*: GDP this year vs last year, a 15-year GDP sparkline, real growth,
@@ -30,7 +31,8 @@ Then open http://localhost:8000.
     IMF World Economic Outlook, which includes current-year estimates. Countries
     the IMF doesn't cover fall back to the World Bank.
   - *Connections*: countries mentioned alongside this one in this week's
-    headlines, drawn as arcs on the globe and weighted by frequency.
+    headlines, drawn as thin static arcs weighted by frequency. Hover a
+    connection (in the panel or on the globe) to highlight it in red.
   - *Latest news*: past 7 days in Politics, Economy, Real estate, Business,
     Security and Tech.
 
