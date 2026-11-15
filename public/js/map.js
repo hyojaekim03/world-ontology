@@ -333,9 +333,22 @@ export function createWorldMap(container, handlers) {
   tip.className = "map-tip";
   container.appendChild(tip);
 
+  // Extra layers (flights, quakes, ...) register their own tooltip and click.
+  const interactive = []; // { layers, tooltip(feature), click?(feature) }
+  const pickExtra = (point) => {
+    for (const entry of interactive) {
+      const layers = entry.layers.filter((id) => map.getLayer(id) && map.getLayoutProperty(id, "visibility") !== "none");
+      if (!layers.length) continue;
+      const feature = map.queryRenderedFeatures(point, { layers })[0];
+      if (feature) return { entry, feature };
+    }
+    return null;
+  };
+
   map.on("mousemove", (e) => {
     const bank = map.queryRenderedFeatures(e.point, { layers: ["banks", "banks-label"] })[0];
-    const country = map.getZoom() < 6.5 ? map.queryRenderedFeatures(e.point, { layers: ["countries-fill"] })[0] : null;
+    const extra = bank ? null : pickExtra(e.point);
+    const country = !bank && !extra && map.getZoom() < 6.5 ? map.queryRenderedFeatures(e.point, { layers: ["countries-fill"] })[0] : null;
     const iso = country?.properties.iso ?? null;
     if (iso !== hoveredIso) {
       if (hoveredIso && countryIds.has(hoveredIso)) map.setFeatureState({ source: "countries", id: countryIds.get(hoveredIso) }, { hover: false });
@@ -343,8 +356,10 @@ export function createWorldMap(container, handlers) {
       hoveredIso = iso;
       handlers.onCountryHover?.(iso);
     }
-    const html = bank ? handlers.bankTooltip?.(bank.properties) : iso ? handlers.countryTooltip?.(iso) : null;
-    map.getCanvas().style.cursor = bank || iso ? "pointer" : "";
+    const html = bank
+      ? handlers.bankTooltip?.(bank.properties)
+      : extra ? extra.entry.tooltip(extra.feature) : iso ? handlers.countryTooltip?.(iso) : null;
+    map.getCanvas().style.cursor = bank || iso || extra?.entry.click ? "pointer" : "";
     if (html) {
       tip.innerHTML = html;
       tip.style.transform = `translate(${e.point.x + 14}px, ${e.point.y + 14}px)`;
@@ -359,6 +374,9 @@ export function createWorldMap(container, handlers) {
   map.on("click", (e) => {
     const bank = map.queryRenderedFeatures(e.point, { layers: ["banks", "banks-label"] })[0];
     if (bank) return handlers.onBankClick?.(bank.properties);
+    const extra = pickExtra(e.point);
+    if (extra?.entry.click) return extra.entry.click(extra.feature);
+    if (extra) return;
     const country = map.getZoom() < 6.5 ? map.queryRenderedFeatures(e.point, { layers: ["countries-fill"] })[0] : null;
     if (country) handlers.onCountryClick?.(country.properties.iso);
   });
@@ -402,6 +420,15 @@ export function createWorldMap(container, handlers) {
   return {
     map,
     ready,
+
+    addInteractive(entry) {
+      interactive.push(entry);
+    },
+
+    // Insert a layer just under the first of `beforeIds` that exists.
+    addLayerBelow(layer, beforeIds) {
+      map.addLayer(layer, beforeIds.find((id) => map.getLayer(id)));
+    },
 
     resumeSpinSoon(ms = 6000) {
       clearTimeout(idleTimer);

@@ -26,6 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import ai
+import live_layers
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
@@ -324,6 +325,38 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_tile(self, body: bytes | None):
+        if not body:
+            self.send_response(204 if body == b"" else 404)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.mapbox-vector-tile")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", f"max-age={live_layers.TILE_TTL}")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def live_layer(self, path: str, qs):
+        num = lambda name, default=None: float((qs.get(name) or [default])[0])  # noqa: E731
+        if path == "/api/layers":
+            return self.send_json(live_layers.status())
+        if path.startswith("/api/tiles/"):
+            parts = path.split("/")[3:]
+            if len(parts) != 4 or not all(p.isdigit() for p in parts[1:]):
+                return self.send_json({"error": "bad tile path"}, 400)
+            kind, z, x, y = parts[0], *map(int, parts[1:])
+            return self.send_tile(live_layers.tomtom_tile(kind, z, x, y))
+        if path == "/api/flights":
+            return self.send_json(live_layers.flights(num("lat"), num("lon"), num("r", 150)))
+        if path == "/api/ships":
+            west, south, east, north = map(float, (qs.get("bbox") or ["-180,-90,180,90"])[0].split(","))
+            return self.send_json(live_layers.ships.query(west, south, east, north))
+        if path == "/api/quakes":
+            return self.send_json(live_layers.quakes())
+        return self.send_json({"error": "not found"}, 404)
+
     def stream_summary(self, qs):
         query = (qs.get("country") or [""])[0].strip()
         name = (qs.get("name") or [query])[0].strip()
@@ -395,7 +428,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(cache.get("rates", 6 * 3600, policy_rates))
             if url.path == "/api/summary":
                 return self.stream_summary(qs)
-            return self.send_json({"error": "not found"}, 404)
+            return self.live_layer(url.path, qs)
         except Exception as err:  # noqa: BLE001
             return self.send_json({"error": str(err)}, 502)
 
@@ -412,6 +445,9 @@ def main():
     config = ai.provider()
     print(f"World Ontology running at http://{args.host}:{args.port}")
     print(f"AI briefings: {config[0]} / {config[1]}" if config else "AI briefings: off (add a key to .env)")
+    layer_status = live_layers.status()
+    print(f"Traffic + incidents: {'on' if layer_status['traffic']['ready'] else 'off (add TOMTOM_API_KEY to .env)'}")
+    print(f"Ships: {'on' if layer_status['ships']['ready'] else 'off (add AISSTREAM_API_KEY to .env)'}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

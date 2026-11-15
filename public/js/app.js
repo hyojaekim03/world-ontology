@@ -1,5 +1,6 @@
 import { COUNTRY_META, STOP_PHRASES, BLOCKED_DEFAULT_NAMES } from "./countries.js";
 import { createWorldMap, RED, BANK_SVG } from "./map.js";
+import { createLayers } from "./layers.js";
 
 const LIVE_POLL_MS = 60_000;
 const ARRIVAL_MS = 2_500;
@@ -821,6 +822,7 @@ async function boot() {
     .join("");
 
   loadBanks().catch((err) => console.warn("central banks unavailable", err));
+  createLayers(world, $("layers"));
   await pollLive(true);
   setInterval(pollLive, LIVE_POLL_MS);
   setInterval(nextArrival, ARRIVAL_MS);

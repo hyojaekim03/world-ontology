@@ -24,6 +24,19 @@ Gemini), and restart the server. The terminal prints which provider and model
 it's using. `.env` is git-ignored. Without a key everything else still works and
 the briefing box explains how to enable it.
 
+### Turn on traffic and ships (optional)
+
+Flights, rain radar and earthquakes work without any key. Two layers need free
+keys, added to the same `.env`:
+
+- `TOMTOM_API_KEY` for **Traffic** and **Incidents**: sign up at
+  [developer.tomtom.com](https://developer.tomtom.com), and a key is created
+  for you. The free tier covers a generous number of map tiles per day.
+- `AISSTREAM_API_KEY` for **Ships**: sign in with GitHub at
+  [aisstream.io](https://aisstream.io) and create a key.
+
+Keys stay on the server; the browser only talks to `/api/...`.
+
 ## What's in it
 
 - **Live globe**: every minute the server pulls Google News headlines (topic
@@ -41,6 +54,23 @@ the briefing box explains how to enable it.
   label like "Interest rate 3.75–4.00% ▲" (▲ raised / ▼ cut in the last six
   months); the rest are gray. Click one for a plain-language popup or fly down
   to its building. Euro area members show the ECB's rate.
+- **Layers** (bottom center, or press `L`): one switch per live layer. Your
+  choices are remembered. Layers only draw once you're zoomed in far enough to
+  be useful, so the globe stays calm. The pill shows which layers are on
+  (dimmed while you're zoomed out too far for them).
+  - *Traffic*: road speed compared with free flow (green, yellow, orange, red), from
+    zoom 6. TomTom covers about 84 countries.
+  - *Incidents*: accidents, closures, roadworks and jams with their delay, from
+    zoom 9.
+  - *Flights*: live aircraft within 250 nm of the map center, refreshed every
+    8 seconds and animated between updates, from zoom 4.5.
+  - *Ships*: AIS positions streamed live. The stream starts when you turn the
+    layer on, so ships fill in over the first few minutes. From zoom 4.
+  - *Rain radar*: the latest global radar image, refreshed every 5 minutes.
+    It is sharp to about city scale.
+  - *Earthquakes*: magnitude 2.5+ in the past 24 hours, sized by magnitude and
+    faded by age. Click one for the USGS page.
+  - *News ripples* and *Central banks* can be hidden too.
 - **Live wire** (bottom left, collapsible): the 5 newest headlines, newest first.
 - **Country panel**: click a country, search for it, or zoom in close and it
   opens automatically.
@@ -71,6 +101,11 @@ the briefing box explains how to enable it.
 | Central bank locations | Wikidata (`P1304` central bank, HQ coordinates) |
 | Basemap | OpenStreetMap via OpenFreeMap tiles (no API key) |
 | Country shapes for tint and selection | Natural Earth 1:110m |
+| Traffic flow and incidents | TomTom Orbis Traffic vector tiles (key) |
+| Flights | adsb.lol (ODbL, no key) |
+| Ships | aisstream.io AIS WebSocket (key) |
+| Rain radar | RainViewer (no key) |
+| Earthquakes | USGS real-time GeoJSON feed (no key) |
 
 BIS covers the major economies; banks outside it show their location without a
 rate. To refresh the central bank list from Wikidata:
@@ -83,12 +118,14 @@ python scripts/build_central_banks.py
 
 ```
 server.py                      stdlib HTTP server: static files + /api/live, /api/news, /api/econ, /api/rates, /api/summary
+live_layers.py                 traffic tile proxy, flights, quakes, and a background AIS ship tracker (stdlib WebSocket client)
 ai.py                          prompt + streaming clients for Anthropic, OpenAI and Gemini
 scripts/build_central_banks.py builds public/data/central_banks.json from Wikidata
 public/index.html              layout
 public/styles.css              look and feel (bg rgb(250,249,245), black globe, red #e5261b)
 public/js/map.js               MapLibre style, globe, markers, ripples, camera moves
 public/js/app.js               live layer, panel, central banks
+public/js/layers.js            Layers dock and the six live map layers
 public/js/countries.js         names, demonyms and capitals used to tag headlines with countries
 public/vendor/maplibre/        MapLibre GL JS 6 (ES module build, vendored)
 public/data/countries.geojson  Natural Earth 1:110m country shapes
