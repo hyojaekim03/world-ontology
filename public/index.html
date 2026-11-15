@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>World Ontology — a live map of what's happening</title>
+  <meta name="description" content="A slowly spinning globe that lights up red as news breaks. Click any country for politics, economy, real estate and how it connects to the rest of the world." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="globe" aria-label="Interactive globe"></div>
+
+  <header class="brand">
+    <h1>World <em>Ontology</em></h1>
+    <p class="tagline">A live map of what's happening, and how it connects.</p>
+    <div class="live-status">
+      <span class="live-dot" aria-hidden="true"></span>
+      <span class="mono">LIVE</span>
+      <span class="mono muted" id="live-stats">connecting…</span>
+    </div>
+  </header>
+
+  <div class="search">
+    <input id="search" type="search" list="country-list" placeholder="Search a country" autocomplete="off" />
+    <datalist id="country-list"></datalist>
+  </div>
+
+  <section class="wire" aria-label="Live news wire">
+    <div class="wire-head mono">
+      <span>Live wire</span>
+      <span class="muted" id="wire-updated"></span>
+    </div>
+    <ol id="wire-list"></ol>
+  </section>
+
+  <p class="hint mono">Drag to rotate · Scroll to zoom · Click a country</p>
+
+  <aside class="panel" id="panel" aria-hidden="true">
+    <button class="close" id="panel-close" aria-label="Close panel">×</button>
+    <div class="panel-scroll">
+      <div class="panel-head">
+        <p class="eyebrow mono" id="p-meta"></p>
+        <h2 id="p-name"></h2>
+      </div>
+
+      <section class="block">
+        <div class="block-head">
+          <h3>Economy</h3>
+          <span class="mono muted" id="p-econ-src"></span>
+        </div>
+        <div id="p-econ" class="econ"></div>
+      </section>
+
+      <section class="block">
+        <div class="block-head">
+          <h3>Connections</h3>
+          <span class="mono muted">co-mentioned in this week's news</span>
+        </div>
+        <div id="p-links" class="links"></div>
+      </section>
+
+      <section class="block">
+        <div class="block-head">
+          <h3>Latest news</h3>
+          <span class="mono muted">past 7 days</span>
+        </div>
+        <nav id="p-tabs" class="tabs" role="tablist"></nav>
+        <ol id="p-news" class="news"></ol>
+      </section>
+    </div>
+  </aside>
+
+  <script src="https://cdn.jsdelivr.net/npm/globe.gl@2.46.2/dist/globe.gl.min.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
