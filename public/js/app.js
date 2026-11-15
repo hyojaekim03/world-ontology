@@ -470,6 +470,7 @@ async function selectCountry(iso, { fly }) {
   state.highlight = null;
   renderArcs();
 
+  loadBriefing(c);
   loadEcon(c).catch(() => {
     if (state.selected === c) $("p-econ").innerHTML = '<p class="empty">Economic data unavailable right now.</p>';
   });
@@ -481,6 +482,7 @@ async function selectCountry(iso, { fly }) {
 }
 
 function closePanel() {
+  briefStream?.close();
   state.selected = null;
   state.selectionArcs = [];
   state.linked = new Set();
@@ -498,6 +500,79 @@ function closePanel() {
 $("panel-close").addEventListener("click", closePanel);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.selected) closePanel();
+});
+
+/* ---------- AI briefing (streamed) ---------- */
+
+let briefStream = null;
+
+function renderBrief(text, streaming) {
+  const paras = esc(text)
+    .split(/\n+/)
+    .map((line) => line.replace(/^\s*[-*•]\s+/, "").trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>"));
+  if (streaming) {
+    if (!paras.length) paras.push("");
+    paras[paras.length - 1] += '<span class="caret"></span>';
+  }
+  return paras.map((p) => `<p>${p}</p>`).join("");
+}
+
+function loadBriefing(c, refresh = false) {
+  briefStream?.close();
+  const params = new URLSearchParams({ country: COUNTRY_META[c.iso]?.query ?? c.name, name: c.name, iso3: c.iso });
+  if (refresh) params.set("refresh", "1");
+
+  $("p-brief").innerHTML = '<div class="skeleton"></div><div class="skeleton" style="width:85%"></div><div class="skeleton" style="width:60%"></div>';
+  $("p-brief-src").textContent = "";
+  $("p-brief-refresh").disabled = true;
+
+  const es = new EventSource(`/api/summary?${params}`);
+  briefStream = es;
+  const current = () => state.selected === c && briefStream === es;
+  let text = "";
+  let finished = false;
+
+  es.addEventListener("meta", (e) => {
+    if (current()) $("p-brief-src").textContent = JSON.parse(e.data).model;
+  });
+  es.addEventListener("chunk", (e) => {
+    if (!current()) return;
+    text += JSON.parse(e.data).text;
+    $("p-brief").innerHTML = renderBrief(text, true);
+  });
+  es.addEventListener("done", (e) => {
+    finished = true;
+    es.close();
+    if (!current()) return;
+    const when = ago(JSON.parse(e.data).generated);
+    $("p-brief").innerHTML = `${renderBrief(text, false)}
+      <div class="brief-foot">Written ${when === "now" ? "just now" : `${when} ago`} from this week's headlines · AI can make mistakes</div>`;
+    $("p-brief-refresh").disabled = false;
+  });
+  es.addEventListener("fail", (e) => {
+    finished = true;
+    es.close();
+    if (!current()) return;
+    const { code, message } = JSON.parse(e.data);
+    $("p-brief").innerHTML = code === "no_key"
+      ? `<p class="brief-note">AI briefings are off. Copy <code>.env.example</code> to <code>.env</code>, add an Anthropic, OpenAI or Gemini API key, and restart the server.</p>`
+      : `<p class="brief-note">Couldn't write a briefing: ${esc(message)}</p>`;
+    $("p-brief-refresh").disabled = code === "no_key";
+  });
+  es.onerror = () => {
+    es.close();
+    if (finished || !current()) return;
+    $("p-brief").innerHTML = text
+      ? renderBrief(text, false)
+      : '<p class="brief-note">Briefing unavailable right now.</p>';
+    $("p-brief-refresh").disabled = false;
+  };
+}
+
+$("p-brief-refresh").addEventListener("click", () => {
+  if (state.selected) loadBriefing(state.selected, true);
 });
 
 async function loadEcon(c) {

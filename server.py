@@ -1,8 +1,9 @@
 """World Ontology dev server.
 
-Serves the static front end from ./public and exposes a small JSON API that
-proxies Google News RSS (news) and the World Bank API (economics). Standard
-library only, so it runs anywhere Python 3.9+ is installed:
+Serves the static front end from ./public and exposes a small API that proxies
+Google News RSS (news), the IMF and World Bank (economics), and streams AI
+country briefings (see ai.py). Standard library only, so it runs anywhere
+Python 3.9+ is installed:
 
     python server.py            # http://localhost:8000
     python server.py --port 9000
@@ -22,6 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import ai
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
@@ -241,6 +244,10 @@ def world_bank_economics(iso3: str) -> dict:
     return {key: [] for key in WB_INDICATORS} | dict(wb_pool.map(indicator, wanted.items()))
 
 
+BRIEFING_TTL = 1200
+briefings: dict[str, tuple[float, str]] = {}
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(PUBLIC), **kwargs)
@@ -263,6 +270,55 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def stream_summary(self, qs):
+        query = (qs.get("country") or [""])[0].strip()
+        name = (qs.get("name") or [query])[0].strip()
+        iso3 = re.sub(r"[^A-Z]", "", (qs.get("iso3") or [""])[0].upper())[:3]
+        refresh = (qs.get("refresh") or [""])[0] == "1"
+        if not query:
+            return self.send_json({"error": "country is required"}, 400)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        # Event names avoid "error", which EventSource reserves for transport errors.
+        def send(event, data):
+            self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            config = ai.provider()
+            if not config:
+                return send("fail", {"code": "no_key"})
+            send("meta", {"provider": config[0], "model": config[1]})
+
+            hit = briefings.get(query)
+            if hit and not refresh and time.time() - hit[0] < BRIEFING_TTL:
+                send("chunk", {"text": hit[1]})
+                return send("done", {"generated": hit[0], "cached": True})
+
+            news = cache.get(f"news:{query}", 600, lambda: country_news(query))
+            econ = economics(iso3) if len(iso3) == 3 else {}
+            parts = []
+            try:
+                for text in ai.stream_briefing(name, news, econ):
+                    parts.append(text)
+                    send("chunk", {"text": text})
+            except ai.AIError as err:
+                return send("fail", {"code": "provider", "message": str(err)})
+            now = time.time()
+            briefings[query] = (now, "".join(parts))
+            send("done", {"generated": now, "cached": False})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # the user clicked another country mid-stream
+        except Exception as err:  # noqa: BLE001 - headers are already sent
+            try:
+                send("fail", {"code": "server", "message": str(err)})
+            except OSError:
+                pass
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         if not url.path.startswith("/api/"):
@@ -281,6 +337,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if len(iso3) != 3:
                     return self.send_json({"error": "iso3 is required"}, 400)
                 return self.send_json(economics(iso3))
+            if url.path == "/api/summary":
+                return self.stream_summary(qs)
             return self.send_json({"error": "not found"}, 404)
         except Exception as err:  # noqa: BLE001
             return self.send_json({"error": str(err)}, 502)
@@ -291,10 +349,13 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--host", default="127.0.0.1")
     args = parser.parse_args()
+    ai.load_dotenv(ROOT / ".env")
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     # Warm the IMF and live-news caches so the first clicks are instant.
     threading.Thread(target=lambda: (imf_economics("USA"), cache.get("live", 60, live_feed)), daemon=True).start()
+    config = ai.provider()
     print(f"World Ontology running at http://{args.host}:{args.port}")
+    print(f"AI briefings: {config[0]} / {config[1]}" if config else "AI briefings: off (add a key to .env)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -15,6 +15,13 @@ python server.py
 
 Then open http://localhost:8000.
 
+### Turn on AI briefings (optional)
+
+Copy `.env.example` to `.env`, paste in one API key (Anthropic, OpenAI or
+Gemini), and restart the server. The terminal prints which provider and model
+it's using. `.env` is git-ignored. Without a key everything else still works and
+the briefing box explains how to enable it.
+
 ## What's in the MVP
 
 - **Live globe**: every minute the server pulls Google News headlines (topic
@@ -26,6 +33,11 @@ Then open http://localhost:8000.
 - **Live wire** (bottom left, collapsible): the 5 newest headlines, newest first.
 - **Country panel**: click a country, search for it, or zoom in close and it
   opens automatically.
+  - *AI briefing*: a short summary of what's going on, streamed in as it's
+    written. It is generated from the country's headlines from the past 7 days
+    plus its economic figures, and covers the big picture, theme-by-theme
+    notes (politics, economy, security, real estate, connections) and one thing
+    to watch. Briefings are cached for 20 minutes; ↻ regenerates.
   - *Economy*: GDP this year vs last year, a 15-year GDP sparkline, real growth,
     GDP per capita, inflation, unemployment and population. The source is the
     IMF World Economic Outlook, which includes current-year estimates. Countries
@@ -39,7 +51,8 @@ Then open http://localhost:8000.
 ## How it's built
 
 ```
-server.py              stdlib HTTP server: static files + /api/live, /api/news, /api/econ (cached)
+server.py              stdlib HTTP server: static files + /api/live, /api/news, /api/econ, /api/summary
+ai.py                  prompt + streaming clients for Anthropic, OpenAI and Gemini
 public/index.html      layout
 public/styles.css      look and feel (bg rgb(250,249,245), black globe, red #e5261b)
 public/js/app.js       globe (globe.gl via CDN), live layer, panel
@@ -54,7 +67,7 @@ and then. Add aliases or stop phrases in `countries.js` to tune it.
 ## Ideas for next steps
 
 - Sub-national data, such as GDP for each US state from the BEA API.
-- An LLM pass to summarize each section and extract real relationships
-  (trade, sanctions, conflict, alliances) for a true ontology graph.
+- Use the LLM to extract real relationships (trade, sanctions, conflict,
+  alliances) between countries for a true ontology graph.
 - Store headlines over time (SQLite) to show trends and a time slider.
 - Deploy: the server is a single file, so it runs on Fly.io, Render or Railway as-is.

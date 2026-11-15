@@ -231,6 +231,35 @@ body.panel-open .panel { transform: none; }
 }
 .block-head h3 { margin: 0; font: 600 12px var(--sans); text-transform: uppercase; letter-spacing: 0.08em; }
 
+/* AI briefing */
+.brief .block-head h3::before {
+  content: ""; display: inline-block;
+  width: 6px; height: 6px; margin-right: 7px; border-radius: 50%;
+  background: var(--red); vertical-align: 1px;
+}
+.brief-tools { display: flex; align-items: center; gap: 8px; }
+.brief-refresh {
+  width: 20px; height: 20px; padding: 0;
+  border: 1px solid var(--line); border-radius: 50%;
+  background: transparent; color: var(--ink);
+  font: 12px/1 var(--sans); cursor: pointer;
+}
+.brief-refresh:hover { border-color: var(--ink); }
+.brief-refresh:disabled { opacity: 0.35; cursor: default; }
+.brief-body { font-size: 14px; line-height: 1.55; color: var(--ink-2); min-height: 40px; }
+.brief-body p { margin: 0 0 8px; }
+.brief-body p:first-child { font-family: var(--serif); font-size: 20px; line-height: 1.3; color: var(--ink); margin-bottom: 12px; }
+.brief-body strong { color: var(--ink); font-weight: 600; }
+.brief-body .caret {
+  display: inline-block; width: 7px; height: 14px; margin-left: 2px;
+  background: var(--red); vertical-align: -2px;
+  animation: blink 0.9s steps(1) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+.brief-note { font-size: 13px; color: var(--muted); line-height: 1.5; }
+.brief-note code { font: 12px var(--mono); background: var(--card); border: 1px solid var(--line); padding: 1px 5px; border-radius: 3px; }
+.brief-foot { margin-top: 6px; font: 10px var(--mono); color: var(--muted); letter-spacing: 0.04em; }
+
 /* Economy */
 .econ-hero { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 12px; }
 .econ-label { font: 400 11px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
