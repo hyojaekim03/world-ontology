@@ -384,8 +384,10 @@ If there is no place, use an empty string."""
 ASK_SYSTEM = """You are the desk at World Ontology. Someone is looking at a live map and asking a practical question.
 Use ONLY the live snapshot. Do not invent speeds, delays, temperatures, or incidents.
 Answer in 2 to 4 short sentences, plain text, no headings and no bullet marks.
-If they ask whether to go, start with go, wait, or it depends, and the reason.
-Then say how the nearest road compares with normal, mention an incident only if it would actually slow them, and mention the weather only when it changes the decision.
+Answer the question they actually asked.
+If they only typed a place name, give a quick live read of it: the weather, then road traffic and any incident worth knowing. No go or wait verdict.
+Only when they ask whether to go, leave, or drive, start with go, wait, or it depends, and the reason. Then say how the nearest road compares with normal, mention an incident only if it would actually slow them, and mention the weather only when it changes the decision.
+If they ask about weather, lead with the weather.
 The speeds are for the nearest measured road segment, not a door-to-door trip. If a part of the snapshot is missing, say you can't see that."""
 
 
@@ -413,7 +415,33 @@ def _place_score(hit: dict) -> int:
     return score
 
 
+def _city_hit(city: dict) -> dict:
+    return {
+        "name": city["name"], "detail": "", "city": city.get("admin") or "",
+        "country": city.get("country") or "", "country_code": city.get("country_code") or "",
+        "lat": city["lat"], "lng": city["lng"], "level": "city",
+    }
+
+
+def _exact_city(query: str) -> dict | None:
+    """"Seoul" or "Seoul, South Korea" is the city, not a building in it."""
+    head, _, rest = query.partition(",")
+    head, rest = head.strip().casefold(), rest.strip().casefold()
+    if not head or re.search(r"\d", head):
+        return None
+    for city in places(head)["places"][:5]:
+        if city["name"].casefold() != head:
+            continue
+        if rest and rest not in {(city.get("country") or "").casefold(), (city.get("admin") or "").casefold()}:
+            continue
+        return city
+    return None
+
+
 def locate(query: str) -> dict | None:
+    city = _exact_city(query)
+    if city:
+        return _city_hit(city)
     found = addresses(query)["addresses"]
     # "Eaton Centre" by itself comes back as indoor footways. Search again
     # with the city those footways sit in, which surfaces the actual building.
@@ -424,14 +452,7 @@ def locate(query: str) -> dict | None:
     if found:
         return max(found, key=_place_score)
     cities = places(query)["places"]
-    if not cities:
-        return None
-    city = cities[0]
-    return {
-        "name": city["name"], "detail": "", "city": city.get("admin") or "",
-        "country": city.get("country") or "", "country_code": city.get("country_code") or "",
-        "lat": city["lat"], "lng": city["lng"], "level": "city",
-    }
+    return _city_hit(cities[0]) if cities else None
 
 
 def _json_object(text: str) -> dict:
@@ -531,7 +552,7 @@ def describe_snapshot(label: str, snap: dict, area: bool = False) -> str:
             f"closed={traffic.get('closed')}."
         )
     else:
-        lines.append("Nearest road: traffic data unavailable.")
+        lines.append("Nearest road: no live traffic here. The traffic provider does not cover every country, so say that plainly instead of hedging.")
     if snap["incidents"]:
         lines.append("Nearby incidents:")
         for inc in snap["incidents"]:
@@ -607,7 +628,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def log_message(self, fmt, *args):
-        if "/api/" in (args[0] if args else ""):
+        if "/api/" in (str(args[0]) if args else ""):
             super().log_message(fmt, *args)
 
     def send_json(self, data, status=200):
