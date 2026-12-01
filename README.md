@@ -6,6 +6,7 @@ latest headlines by section, its economy, its central bank's policy rate, and
 which other countries it is connected to in this week's news. Keep zooming and
 the globe turns into a street map, down to individual buildings and house
 numbers.
+
 <img width="1392" height="907" alt="image" src="https://github.com/user-attachments/assets/f9dadc94-780b-4a95-aadd-e6b96359c762" />
 
 
