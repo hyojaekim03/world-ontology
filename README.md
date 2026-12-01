@@ -1,6 +1,6 @@
 # World Ontology
 
-Developing a world ontology as a personal learning tool to better understand the global economy, geopolitics, and the
+A world ontology as a personal learning tool to better understand the global economy, geopolitics, and the
 relationships between real-world systems. Click a country (or zoom into it) to see its
 latest headlines by section, its economy, its central bank's policy rate, and
 which other countries it is connected to in this week's news. Keep zooming and
