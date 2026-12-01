@@ -1,6 +1,7 @@
 import { COUNTRY_META, STOP_PHRASES, BLOCKED_DEFAULT_NAMES } from "./countries.js";
 import { createWorldMap, RED, BANK_SVG } from "./map.js";
 import { createLayers } from "./layers.js";
+import { createAsk } from "./ask.js";
 
 const LIVE_POLL_MS = 60_000;
 const ARRIVAL_MS = 2_500;
@@ -20,6 +21,8 @@ const SECTION_LABELS = {
 
 // Natural Earth codes that differ from ISO 3166 (used by the central bank data).
 const ISO_FROM_NE = { PSX: "PSE", SDS: "SSD" };
+// France and Norway are stored as "-99" in this Natural Earth extract.
+const ISO2_FIX = { FRA: "FR", NOR: "NO" };
 
 // Map labels: the names people actually use, kept short enough to sit on the map.
 const BANK_SHORT = {
@@ -522,7 +525,7 @@ function openBankPopup(id) {
 
 /* ---------- country panel ---------- */
 
-async function selectCountry(iso, { fly }) {
+async function selectCountry(iso, { fly, city } = {}) {
   const c = state.countries.get(iso);
   if (!c) return;
   if (state.selected && state.selected !== c) world.setCountryState(state.selected.iso, { selected: false });
@@ -533,8 +536,13 @@ async function selectCountry(iso, { fly }) {
   document.body.classList.add("panel-open");
   $("panel").setAttribute("aria-hidden", "false");
   document.querySelector(".panel-scroll").scrollTop = 0;
-  world.setPadding({ right: panelWidth() });
-  if (fly) world.flyToCountry(c.bounds);
+  if (city) {
+    world.setPadding({ right: panelWidth() }, { animate: false });
+    world.flyToCity(city.lng, city.lat, city.zoom, city.pitch || 0);
+  } else {
+    world.setPadding({ right: panelWidth() });
+    if (fly) world.flyToCountry(c.bounds);
+  }
 
   const p = c.feature.properties;
   $("p-name").textContent = c.name;
@@ -785,15 +793,189 @@ function renderNews(c) {
 
 /* ---------- search ---------- */
 
-$("search").addEventListener("change", (e) => {
-  const q = e.target.value.trim().toLowerCase();
-  const c = [...state.countries.values()].find((x) => x.name.toLowerCase() === q)
-    ?? [...state.countries.values()].find((x) => x.name.toLowerCase().startsWith(q));
-  if (c) {
-    selectCountry(c.iso, { fly: true });
-    e.target.value = "";
-    e.target.blur();
+const searchInput = $("search");
+const searchList = $("search-results");
+let searchItems = [];
+let searchIndex = -1;
+let searchToken = 0;
+let searchQuery = "";
+let searchTimer;
+
+const KIND_LABEL = { country: "Country", city: "City", address: "Address", street: "Street" };
+// A house number or a street word. "St Louis" stays a city; "Main St" is a street.
+const STREET_WORD = /\b(street|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|court|ct|place|pl|terrace|highway|hwy|route|rue|strasse|straße|allee|allée|calle|via)\b/i;
+
+function looksLikeAddress(query) {
+  return query.length >= 4 && (/\d/.test(query) || STREET_WORD.test(query) || /\bst\.?$/i.test(query));
+}
+
+function cityZoom(population) {
+  if (!population) return 11.5;
+  if (population >= 5_000_000) return 10.2;
+  if (population >= 1_000_000) return 11;
+  if (population >= 200_000) return 12;
+  if (population >= 50_000) return 12.6;
+  return 13.2;
+}
+
+function countryMatches(query) {
+  const q = query.toLowerCase();
+  const all = [...state.countries.values()];
+  const starts = all.filter((c) => c.name.toLowerCase().startsWith(q));
+  const includes = all.filter((c) => !c.name.toLowerCase().startsWith(q) && c.name.toLowerCase().includes(q));
+  return [...starts, ...includes].slice(0, 4).map((c) => ({ kind: "country", iso: c.iso, title: c.name, subtitle: "" }));
+}
+
+function countryForPlace(item) {
+  const iso2 = (item.countryCode || "").toUpperCase();
+  const byCode = iso2 && [...state.countries.values()].find((c) => c.iso2 === iso2);
+  if (byCode) return byCode;
+  const name = (item.country || "").toLowerCase();
+  if (!name) return null;
+  return [...state.countries.values()].find((c) => c.name.toLowerCase() === name) ?? null;
+}
+
+function closeSearch() {
+  searchList.hidden = true;
+  searchList.innerHTML = "";
+  searchItems = [];
+  searchIndex = -1;
+  searchInput.setAttribute("aria-expanded", "false");
+  searchInput.removeAttribute("aria-activedescendant");
+}
+
+function highlightSearch() {
+  [...searchList.querySelectorAll(".search-hit")].forEach((btn, i) => {
+    const on = i === searchIndex;
+    btn.classList.toggle("active", on);
+    btn.parentElement.setAttribute("aria-selected", on ? "true" : "false");
+    if (on) searchInput.setAttribute("aria-activedescendant", btn.parentElement.id);
+  });
+}
+
+function renderSearch(items, note) {
+  searchItems = items;
+  searchIndex = items.length ? 0 : -1;
+  if (!items.length && !note) {
+    closeSearch();
+    return;
   }
+  const rows = items.map((item, i) => `
+    <li id="search-opt-${i}" role="option" aria-selected="${i === 0 ? "true" : "false"}">
+      <button type="button" class="search-hit${i === 0 ? " active" : ""}" data-i="${i}">
+        <span class="search-title">${esc(item.title)}</span>
+        ${item.subtitle ? `<span class="search-sub">${esc(item.subtitle)}</span>` : ""}
+        <span class="search-kind">${KIND_LABEL[item.kind] || "Place"}</span>
+      </button>
+    </li>`).join("");
+  searchList.innerHTML = rows + (note ? `<li class="search-empty">${esc(note)}</li>` : "");
+  searchList.hidden = false;
+  searchInput.setAttribute("aria-expanded", "true");
+  if (items.length) searchInput.setAttribute("aria-activedescendant", "search-opt-0");
+}
+
+function chooseSearch(item) {
+  searchInput.value = "";
+  closeSearch();
+  searchInput.blur();
+  if (item.kind === "country") {
+    selectCountry(item.iso, { fly: true });
+    return;
+  }
+  const country = countryForPlace(item);
+  if (country) selectCountry(country.iso, { city: item });
+  else {
+    world.stopSpin();
+    world.flyToCity(item.lng, item.lat, item.zoom, item.pitch || 0);
+  }
+}
+
+async function runSearch() {
+  const q = searchInput.value.trim();
+  const token = ++searchToken;
+  searchQuery = q;
+  if (!q) {
+    closeSearch();
+    return;
+  }
+  const countries = countryMatches(q);
+  if (q.length < 2) {
+    renderSearch(countries, countries.length ? "" : "Keep typing to search cities");
+    return;
+  }
+  const addressQuery = looksLikeAddress(q);
+  renderSearch(countries, countries.length ? "" : addressQuery ? "Looking up that address…" : "Looking up cities…");
+  try {
+    const [placeData, addressData] = await Promise.all([
+      fetch(`/api/places?q=${encodeURIComponent(q)}`).then((r) => r.json()),
+      addressQuery
+        ? fetch(`/api/addresses?q=${encodeURIComponent(q)}`).then((r) => r.json()).catch(() => ({ addresses: [] }))
+        : Promise.resolve({ addresses: [] }),
+    ]);
+    if (token !== searchToken || searchInput.value.trim() !== q) return;
+    const cities = (placeData.places || []).map((p) => {
+      const admin = (p.admin || "").replace(/ Region$/, "");
+      return {
+        kind: "city",
+        title: p.name,
+        subtitle: [admin && admin !== p.name && admin !== p.country ? admin : "", p.country].filter(Boolean).join(", "),
+        lng: p.lng,
+        lat: p.lat,
+        zoom: cityZoom(p.population),
+        country: p.country,
+        countryCode: p.country_code,
+      };
+    });
+    const foundAddresses = (addressData.addresses || []).map((p) => {
+      const admin = p.admin && p.admin !== p.city ? p.admin : "";
+      return {
+        kind: p.level === "street" ? "street" : "address",
+        title: p.name,
+        subtitle: [p.detail, p.city, admin, p.country].filter(Boolean).join(", "),
+        lng: p.lng,
+        lat: p.lat,
+        zoom: p.level === "street" ? 16 : 17,
+        pitch: 0,
+        country: p.country,
+        countryCode: p.country_code,
+      };
+    });
+    const items = [...foundAddresses.slice(0, 5), ...countries, ...cities].slice(0, 8);
+    renderSearch(items, items.length ? "" : "No matches");
+  } catch {
+    if (token === searchToken) renderSearch(countries, countries.length ? "" : "Search is unavailable right now");
+  }
+}
+
+searchInput.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 160);
+});
+searchInput.addEventListener("keydown", async (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (!searchItems.length) return;
+    e.preventDefault();
+    const dir = e.key === "ArrowDown" ? 1 : -1;
+    searchIndex = (searchIndex + dir + searchItems.length) % searchItems.length;
+    highlightSearch();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    clearTimeout(searchTimer);
+    await runSearch();
+    const item = searchItems[searchIndex] ?? searchItems[0];
+    if (item) chooseSearch(item);
+  } else if (e.key === "Escape") {
+    closeSearch();
+  }
+});
+searchList.addEventListener("mousedown", (e) => {
+  const btn = e.target.closest(".search-hit");
+  if (!btn) return;
+  e.preventDefault();
+  chooseSearch(searchItems[Number(btn.dataset.i)]);
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".search")) closeSearch();
 });
 
 /* ---------- boot ---------- */
@@ -810,19 +992,16 @@ async function boot() {
     const size = Math.log2(1 + Math.max(bounds[1][0] - bounds[0][0], bounds[1][1] - bounds[0][1]));
     const [lng, lat] = ringCentroid(outer);
     const name = COUNTRY_META[iso]?.name ?? f.properties.ADMIN;
-    state.countries.set(iso, { iso, name, feature: f, centroid: { lat, lng }, bounds, size });
+    const rawIso2 = f.properties.ISO_A2;
+    const iso2 = ISO2_FIX[iso] || (rawIso2 && rawIso2 !== "-99" ? rawIso2 : "");
+    state.countries.set(iso, { iso, iso2, name, feature: f, centroid: { lat, lng }, bounds, size });
   }
   world.setCountries(features);
   buildMatchers();
 
-  $("country-list").innerHTML = [...state.countries.values()]
-    .map((c) => c.name)
-    .sort()
-    .map((n) => `<option value="${esc(n)}"></option>`)
-    .join("");
-
   loadBanks().catch((err) => console.warn("central banks unavailable", err));
   createLayers(world, $("layers"));
+  createAsk(world);
   await pollLive(true);
   setInterval(pollLive, LIVE_POLL_MS);
   setInterval(nextArrival, ARRIVAL_MS);

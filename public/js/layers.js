@@ -741,4 +741,9 @@ export function createLayers(world, root) {
   renderRows();
   refreshServer();
   setInterval(() => (on.traffic || on.incidents) && refreshServer(), 60_000);
+
+  // The ask box turns traffic on when a question is about getting somewhere.
+  window.addEventListener("wo-show-layers", (event) => {
+    for (const id of event.detail || []) setOn(id, true);
+  });
 }

@@ -100,6 +100,109 @@ def tomtom_tile(kind: str, z: int, x: int, y: int) -> bytes | None:
     return _cache.get(("tile", kind, z, x, y), TILE_TTL, fetch)
 
 
+_WMO = {
+    0: "clear", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
+    45: "foggy", 48: "foggy", 51: "light drizzle", 53: "drizzle", 55: "heavy drizzle",
+    61: "light rain", 63: "rain", 65: "heavy rain", 71: "light snow", 73: "snow",
+    75: "heavy snow", 80: "rain showers", 81: "rain showers", 82: "heavy rain showers",
+    85: "snow showers", 95: "a thunderstorm", 96: "a thunderstorm", 99: "a thunderstorm",
+}
+
+
+def place_snapshot(lat: float, lon: float, bbox: tuple | None = None) -> dict:
+    """Traffic, incidents, and weather. bbox is (west, south, east, north)."""
+    lat = round(max(-85.0, min(85.0, lat)), 3)
+    lon = round(((lon + 180) % 360) - 180, 3)
+    box = tuple(round(v, 3) for v in bbox) if bbox else None
+    return _cache.get(("snap", lat, lon, box), 60, lambda: {
+        "traffic": _traffic_point(lat, lon),
+        "incidents": _incidents_near(lat, lon, box),
+        "weather": _weather(lat, lon),
+    })
+
+
+def _traffic_point(lat: float, lon: float) -> dict:
+    key = _env("TOMTOM_API_KEY")
+    if not key:
+        return {"available": False}
+    url = "https://api.tomtom.com/traffic/services/4/flowSegmentData/relative/10/json?" + urllib.parse.urlencode({
+        "point": f"{lat},{lon}", "unit": "KMPH", "key": key,
+    })
+    status, body = _get(url, timeout=10)
+    if status != 200:
+        return {"available": False}
+    data = json.loads(body).get("flowSegmentData") or {}
+    current, usual = data.get("currentSpeed"), data.get("freeFlowSpeed")
+    ratio = round(current / usual, 2) if current is not None and usual else None
+    return {
+        "available": True,
+        "current_kmh": current,
+        "usual_kmh": usual,
+        "travel_seconds": data.get("currentTravelTime"),
+        "usual_seconds": data.get("freeFlowTravelTime"),
+        "closed": bool(data.get("roadClosure")),
+        "speed_ratio": ratio,
+    }
+
+
+def _incidents_near(lat: float, lon: float, bbox: tuple | None = None) -> list:
+    key = _env("TOMTOM_API_KEY")
+    if not key:
+        return []
+    if bbox:
+        west, south, east, north = bbox
+    else:
+        west, south, east, north = lon - 0.02, lat - 0.015, lon + 0.02, lat + 0.015
+    url = "https://api.tomtom.com/traffic/services/5/incidentDetails?" + urllib.parse.urlencode({
+        "bbox": f"{west},{south},{east},{north}",
+        "fields": "{incidents{properties{iconCategory,magnitudeOfDelay,events{description},from,to,delay}}}",
+        "language": "en-US",
+        "key": key,
+    })
+    status, body = _get(url, timeout=10)
+    if status != 200:
+        return []
+    found = []
+    for inc in json.loads(body).get("incidents") or []:
+        props = inc.get("properties") or {}
+        what = ", ".join(e.get("description") for e in props.get("events") or [] if e.get("description"))
+        if not what:
+            continue
+        found.append({
+            "what": what,
+            "from": props.get("from") or "",
+            "to": props.get("to") or "",
+            "delay_seconds": props.get("delay"),
+            "severity": props.get("magnitudeOfDelay") or 0,
+        })
+    found.sort(key=lambda i: (-(i["severity"] or 0), -(i["delay_seconds"] or 0)))
+    return found[:4]
+
+
+def _weather(lat: float, lon: float) -> dict:
+    url = (
+        "https://api.open-meteo.com/v1/forecast?"
+        + urllib.parse.urlencode({
+            "latitude": lat, "longitude": lon,
+            "current": "temperature_2m,precipitation,weather_code,wind_speed_10m",
+        })
+    )
+    status, body = _get(url, timeout=10)
+    if status != 200:
+        return {"available": False}
+    current = json.loads(body).get("current") or {}
+    code = current.get("weather_code")
+    if current.get("temperature_2m") is None:
+        return {"available": False}
+    return {
+        "available": True,
+        "temp_c": current.get("temperature_2m"),
+        "precipitation_mm": current.get("precipitation"),
+        "wind_kmh": current.get("wind_speed_10m"),
+        "summary": _WMO.get(code, "mixed conditions"),
+    }
+
+
 # ---------- flights (adsb.lol, open ADS-B data) ----------
 
 

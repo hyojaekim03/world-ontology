@@ -288,6 +288,300 @@ def policy_rates() -> dict:
     return {"source": "BIS central bank policy rates", "areas": out}
 
 
+def places(query: str) -> dict:
+    """Cities matching a name, from the Open-Meteo geocoder (GeoNames)."""
+    url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode({
+        "name": query,
+        "count": 6,
+        "language": "en",
+        "format": "json",
+    })
+    data = json.loads(http_get(url, timeout=8, retries=1))
+    found = []
+    for item in data.get("results") or []:
+        lat, lng = item.get("latitude"), item.get("longitude")
+        name = (item.get("name") or "").strip()
+        if not name or lat is None or lng is None:
+            continue
+        found.append({
+            "name": name,
+            "country": item.get("country") or "",
+            "country_code": (item.get("country_code") or "").upper(),
+            "admin": item.get("admin1") or "",
+            "lat": lat,
+            "lng": lng,
+            "population": item.get("population") or 0,
+        })
+    return {"places": found}
+
+
+def addresses(query: str) -> dict:
+    """Streets and house numbers from Photon (OpenStreetMap)."""
+    url = "https://photon.komoot.io/api/?" + urllib.parse.urlencode({"q": query, "limit": 6, "lang": "en"})
+    data = json.loads(http_get(url, timeout=8, retries=1))
+    found = []
+    seen = set()
+    for feature in data.get("features") or []:
+        props = feature.get("properties") or {}
+        coords = (feature.get("geometry") or {}).get("coordinates") or []
+        if len(coords) < 2:
+            continue
+        lng, lat = coords[0], coords[1]
+        number = str(props.get("housenumber") or "").strip()
+        street = (props.get("street") or "").strip()
+        name = (props.get("name") or "").strip()
+        # Cities already come from the place search.
+        if props.get("osm_key") in ("place", "boundary") and not number:
+            continue
+        if number and street:
+            title = f"{number} {street}"
+            level = "address"
+        elif street:
+            title = street
+            level = "street"
+        elif name:
+            title = name
+            level = "address"
+        else:
+            continue
+        key = (title.lower(), round(lat, 4), round(lng, 4))
+        if key in seen:
+            continue
+        seen.add(key)
+        city = props.get("city") or props.get("town") or props.get("village") or props.get("district") or ""
+        found.append({
+            "name": title,
+            "detail": name if name and name.lower() not in title.lower() else "",
+            "city": city,
+            "admin": props.get("state") or "",
+            "country": props.get("country") or "",
+            "country_code": (props.get("countrycode") or "").upper(),
+            "lat": lat,
+            "lng": lng,
+            "level": level,
+            "osm_key": props.get("osm_key") or "",
+            "osm_value": props.get("osm_value") or "",
+        })
+    return {"addresses": found}
+
+
+_PLACE_WORDS = {
+    "should", "i", "we", "you", "go", "going", "to", "the", "a", "an", "right", "now",
+    "what", "whats", "what's", "how", "is", "are", "there", "traffic", "like", "weather",
+    "currently", "please", "can", "could", "would", "eat", "eating", "at", "visit",
+    "around", "near", "me", "here", "this", "get", "drive", "driving", "from", "and",
+    "or", "of", "in", "on", "for", "my", "our", "it", "its", "be", "do", "does", "about",
+}
+
+EXTRACT_SYSTEM = """You pick the real-world place a map user is asking about.
+Reply with JSON only, no markdown: {"place": "<name a geocoder can find>", "use_here": false}
+If they name a venue, street, or neighborhood, put that in place and add the city when you know it.
+Example: Eaton Centre -> "Eaton Centre, Toronto".
+use_here is true only when they mean the spot already on the map and name nothing new.
+If a previous place is given and this question names no new place, repeat that place.
+If there is no place, use an empty string."""
+
+ASK_SYSTEM = """You are the desk at World Ontology. Someone is looking at a live map and asking a practical question.
+Use ONLY the live snapshot. Do not invent speeds, delays, temperatures, or incidents.
+Answer in 2 to 4 short sentences, plain text, no headings and no bullet marks.
+If they ask whether to go, start with go, wait, or it depends, and the reason.
+Then say how the nearest road compares with normal, mention an incident only if it would actually slow them, and mention the weather only when it changes the decision.
+The speeds are for the nearest measured road segment, not a door-to-door trip. If a part of the snapshot is missing, say you can't see that."""
+
+
+def guess_place(question: str) -> str:
+    """Pull a geocodable name out of a question when no model is available."""
+    text = re.split(r"[?\n.]", question, maxsplit=1)[0]
+    text = re.sub(r"[^\w\s,'.&-]", " ", text)
+    words = [word for word in text.split() if word.lower() not in _PLACE_WORDS]
+    return " ".join(words).strip(" ,")
+
+
+def _place_score(hit: dict) -> int:
+    text = f"{hit.get('name', '')} {hit.get('detail', '')}".lower()
+    score = 0
+    if re.search(r"level\s*\d+", text):
+        score -= 8
+    if any(word in text for word in ("shipping", "receiving", "bicycle", "bus stop", "loading", "parking")):
+        score -= 4
+    if hit.get("osm_value") in ("mall", "marketplace", "department_store"):
+        score += 6
+    if hit.get("osm_key") == "highway" and hit.get("osm_value") == "footway":
+        score -= 3
+    if hit.get("detail"):
+        score += 1
+    return score
+
+
+def locate(query: str) -> dict | None:
+    found = addresses(query)["addresses"]
+    # "Eaton Centre" by itself comes back as indoor footways. Search again
+    # with the city those footways sit in, which surfaces the actual building.
+    if found and all(re.search(r"level\s*\d+", f"{hit.get('name', '')}", re.I) for hit in found):
+        base = re.sub(r"\blevel\s*\d+\b", "", found[0]["name"], flags=re.I).strip()
+        city = found[0].get("city") or ""
+        found = addresses(f"{base} {city}".strip())["addresses"] or found
+    if found:
+        return max(found, key=_place_score)
+    cities = places(query)["places"]
+    if not cities:
+        return None
+    city = cities[0]
+    return {
+        "name": city["name"], "detail": "", "city": city.get("admin") or "",
+        "country": city.get("country") or "", "country_code": city.get("country_code") or "",
+        "lat": city["lat"], "lng": city["lng"], "level": "city",
+    }
+
+
+def _json_object(text: str) -> dict:
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return {}
+    try:
+        value = json.loads(text[start:end + 1])
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def parse_area(raw) -> tuple | None:
+    """A dragged rectangle as (west, south, east, north), capped so it stays local."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        west, south, east, north = (float(raw[name]) for name in ("west", "south", "east", "north"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (west, south, east, north)):
+        return None
+    if west >= east or south >= north or north - south > 40 or east - west > 40:
+        return None
+    mid_lat, mid_lng = (south + north) / 2, (west + east) / 2
+    half_lat = min((north - south) / 2, 0.6)
+    half_lng = min((east - west) / 2, 0.6)
+    return (mid_lng - half_lng, mid_lat - half_lat, mid_lng + half_lng, mid_lat + half_lat)
+
+
+def area_name(lat: float, lon: float) -> str:
+    """Neighborhood and city under a point, for labeling a drawn rectangle."""
+    def fetch():
+        url = "https://photon.komoot.io/reverse?" + urllib.parse.urlencode({"lat": f"{lat:.4f}", "lon": f"{lon:.4f}", "lang": "en"})
+        data = json.loads(http_get(url, timeout=8, retries=0))
+        props = ((data.get("features") or [{}])[0].get("properties") or {})
+        local = props.get("district") or props.get("locality") or props.get("name") or ""
+        city = props.get("city") or props.get("town") or props.get("state") or ""
+        country = props.get("country") or ""
+        bits = []
+        for part in (local, city, country):
+            if part and part not in bits:
+                bits.append(part)
+        return ", ".join(bits[:3])
+
+    try:
+        return cache.get(f"rev:{lat:.2f},{lon:.2f}", 6 * 3600, fetch)
+    except Exception:  # noqa: BLE001 - a missing label just falls back to "the area you selected"
+        return ""
+
+
+def resolve_place(question: str, previous: str) -> tuple[str, bool]:
+    """Return (place query, use the map center)."""
+    if ai.provider():
+        try:
+            raw = ai.complete(
+                EXTRACT_SYSTEM,
+                f"Previous place: {previous or 'none'}\nQuestion: {question}",
+                120,
+            )
+            data = _json_object(raw)
+            place = str(data.get("place") or "").strip()
+            if data.get("use_here") and not place:
+                return "", True
+            if place:
+                return place[:120], False
+        except ai.AIError:
+            pass
+    guessed = guess_place(question)
+    if guessed:
+        return guessed, False
+    if previous:
+        return previous, False
+    return "", True
+
+
+def place_label(hit: dict) -> str:
+    bits = [hit.get("detail") or hit.get("name") or ""]
+    for part in (hit.get("city"), hit.get("country")):
+        if part and part not in bits:
+            bits.append(part)
+    return ", ".join(bit for bit in bits if bit)
+
+
+def describe_snapshot(label: str, snap: dict, area: bool = False) -> str:
+    lines = [f"Place: {label}"]
+    if area:
+        lines.append("The user dragged a rectangle on the map. The road speed is the middle of that rectangle. The incidents are inside it.")
+    traffic = snap["traffic"]
+    if traffic.get("available") and traffic.get("usual_kmh"):
+        lines.append(
+            "Nearest road: "
+            f"{traffic['current_kmh']} km/h now, {traffic['usual_kmh']} km/h when clear, "
+            f"speed ratio {traffic.get('speed_ratio')}, "
+            f"segment travel {traffic.get('travel_seconds')}s vs usual {traffic.get('usual_seconds')}s, "
+            f"closed={traffic.get('closed')}."
+        )
+    else:
+        lines.append("Nearest road: traffic data unavailable.")
+    if snap["incidents"]:
+        lines.append("Nearby incidents:")
+        for inc in snap["incidents"]:
+            where = f" from {inc['from']} to {inc['to']}" if inc.get("from") else ""
+            delay = f", delay {inc['delay_seconds']}s" if inc.get("delay_seconds") else ""
+            lines.append(f"- {inc['what']}{where}{delay}")
+    else:
+        lines.append("Nearby incidents: none reported in the surrounding few blocks.")
+    weather = snap["weather"]
+    if weather.get("available"):
+        lines.append(
+            f"Weather: {weather['summary']}, {weather['temp_c']}°C, "
+            f"precipitation {weather.get('precipitation_mm')} mm, wind {weather.get('wind_kmh')} km/h."
+        )
+    else:
+        lines.append("Weather: unavailable.")
+    return "\n".join(lines)
+
+
+def factual_answer(label: str, snap: dict, area: bool = False) -> str:
+    """A direct answer from the numbers, used when no model key is set."""
+    parts = []
+    traffic = snap["traffic"]
+    ratio = traffic.get("speed_ratio")
+    where = "In " + label if area else "At " + label
+    if traffic.get("closed"):
+        parts.append(f"The road in the middle of {label} is closed." if area else f"The road beside {label} is closed.")
+    elif traffic.get("available") and traffic.get("current_kmh") is not None and traffic.get("usual_kmh"):
+        if ratio is None or ratio >= 0.85:
+            pace = "moving about as usual"
+        elif ratio >= 0.6:
+            pace = "slower than usual"
+        else:
+            pace = "much slower than usual"
+        parts.append(
+            f"{where}, the nearest road is {pace}: "
+            f"{traffic['current_kmh']:.0f} km/h, where {traffic['usual_kmh']:.0f} km/h is normal."
+        )
+    else:
+        parts.append(f"I can't see live traffic for {label}.")
+    incident = (snap["incidents"] or [None])[0]
+    if incident:
+        where = f" between {incident['from']} and {incident['to']}" if incident.get("from") else ""
+        parts.append(f"Nearby: {incident['what']}{where}.")
+    weather = snap["weather"]
+    if weather.get("available"):
+        parts.append(f"It's {weather['summary']} and {weather['temp_c']:.0f}°C.")
+    return " ".join(parts)
+
+
 BRIEFING_TTL = 1200
 briefings: dict[str, tuple[float, str]] = {}
 
@@ -406,6 +700,105 @@ class Handler(SimpleHTTPRequestHandler):
             except OSError:
                 pass
 
+    def stream_ask(self, payload: dict):
+        question = re.sub(r"\s+", " ", str(payload.get("q") or "")).strip()[:400]
+        if len(question) < 2:
+            return self.send_json({"error": "question is required"}, 400)
+        previous = re.sub(r"\s+", " ", str(payload.get("place") or "")).strip()[:120]
+        history = []
+        for turn in (payload.get("history") or [])[-6:]:
+            if not isinstance(turn, dict):
+                continue
+            role = turn.get("role")
+            content = re.sub(r"\s+", " ", str(turn.get("content") or "")).strip()[:600]
+            if role in ("user", "assistant") and content:
+                history.append((role, content))
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        def send(event, data):
+            self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            area = parse_area(payload.get("area"))
+            query, use_here = resolve_place(question, previous)
+            use_area = bool(area) and (use_here or not query)
+            hit = None if use_area or use_here or not query else locate(query)
+            center = payload.get("center") if isinstance(payload.get("center"), dict) else {}
+            try:
+                clat, clng = float(center.get("lat")), float(center.get("lng"))
+                has_center = math.isfinite(clat) and math.isfinite(clng)
+            except (TypeError, ValueError):
+                has_center = False
+            if use_area:
+                west, south, east, north = area
+                lat, lng = (south + north) / 2, (west + east) / 2
+                named = area_name(lat, lng)
+                label = f"the area around {named}" if named else "the area you selected"
+                send("place", {"label": label, "keep": True, "layers": ["traffic", "incidents"]})
+            elif hit:
+                lat, lng = hit["lat"], hit["lng"]
+                label = place_label(hit)
+                zoom = {"city": 12.5, "street": 16, "address": 16.6}.get(hit.get("level"), 15.5)
+                send("place", {
+                    "label": label, "lat": lat, "lng": lng, "zoom": zoom,
+                    "layers": ["traffic", "incidents"], "clearArea": True,
+                })
+            elif has_center:
+                lat, lng = clat, clng
+                label = previous or "the area on the map"
+            else:
+                return send("fail", {"message": "I couldn't tell which place you mean. Name a mall, street, or city."})
+
+            snap = live_layers.place_snapshot(lat, lng, area if use_area else None)
+            context = describe_snapshot(label, snap, use_area)
+            if history:
+                context += "\n\nRecent conversation:\n" + "\n".join(f"{role}: {text}" for role, text in history)
+            context += f"\n\nQuestion: {question}"
+
+            if not ai.provider():
+                text = factual_answer(label, snap, use_area)
+                text += " Add an Anthropic, OpenAI, or Gemini key to .env for a direct go-or-wait recommendation."
+                send("chunk", {"text": text})
+                return send("done", {"label": label})
+
+            parts = []
+            try:
+                for text in ai.stream_text(ASK_SYSTEM, context, 900):
+                    parts.append(text)
+                    send("chunk", {"text": text})
+            except ai.AIError as err:
+                return send("fail", {"message": str(err)})
+            if not "".join(parts).strip():
+                send("chunk", {"text": factual_answer(label, snap, use_area)})
+            send("done", {"label": label})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as err:  # noqa: BLE001 - headers are already sent
+            try:
+                send("fail", {"message": str(err)})
+            except OSError:
+                pass
+
+    def do_POST(self):
+        url = urllib.parse.urlparse(self.path)
+        if url.path != "/api/ask":
+            return self.send_json({"error": "not found"}, 404)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 20_000:
+            return self.send_json({"error": "too large"}, 413)
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            return self.send_json({"error": "bad json"}, 400)
+        if not isinstance(payload, dict):
+            return self.send_json({"error": "bad json"}, 400)
+        return self.stream_ask(payload)
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         if not url.path.startswith("/api/"):
@@ -428,6 +821,16 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(cache.get("rates", 6 * 3600, policy_rates))
             if url.path == "/api/summary":
                 return self.stream_summary(qs)
+            if url.path == "/api/places":
+                query = re.sub(r"\s+", " ", (qs.get("q") or [""])[0]).strip()
+                if not 2 <= len(query) <= 80:
+                    return self.send_json({"places": []})
+                return self.send_json(cache.get(f"places:{query.casefold()}", 6 * 3600, lambda: places(query)))
+            if url.path == "/api/addresses":
+                query = re.sub(r"\s+", " ", (qs.get("q") or [""])[0]).strip()
+                if not 3 <= len(query) <= 120:
+                    return self.send_json({"addresses": []})
+                return self.send_json(cache.get(f"addr:{query.casefold()}", 6 * 3600, lambda: addresses(query)))
             return self.live_layer(url.path, qs)
         except Exception as err:  # noqa: BLE001
             return self.send_json({"error": str(err)}, 502)

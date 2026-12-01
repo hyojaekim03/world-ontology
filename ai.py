@@ -144,13 +144,12 @@ def _sse_data(resp) -> Iterator[dict]:
             continue
 
 
-def stream_briefing(country: str, news: dict, econ: dict) -> Iterator[str]:
-    """Yield the briefing text chunk by chunk."""
+def stream_text(system: str, prompt: str, max_tokens: int = 700) -> Iterator[str]:
+    """Yield a completion chunk by chunk from the configured provider."""
     config = provider()
     if not config:
         raise AIError("no_key")
     name, model, key = config
-    prompt = build_prompt(country, news, econ)
 
     if name == "anthropic":
         resp = _post_stream(
@@ -158,9 +157,9 @@ def stream_briefing(country: str, news: dict, econ: dict) -> Iterator[str]:
             {"x-api-key": key, "anthropic-version": "2023-06-01"},
             {
                 "model": model,
-                "max_tokens": 700,
+                "max_tokens": max_tokens,
                 "stream": True,
-                "system": SYSTEM_PROMPT,
+                "system": system,
                 "messages": [{"role": "user", "content": prompt}],
             },
         )
@@ -180,9 +179,10 @@ def stream_briefing(country: str, news: dict, econ: dict) -> Iterator[str]:
             {
                 "model": model,
                 "stream": True,
-                "max_completion_tokens": 2000,
+                "reasoning_effort": "low",
+                "max_completion_tokens": max(max_tokens, 800),
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
                 ],
             },
@@ -199,9 +199,9 @@ def stream_briefing(country: str, news: dict, econ: dict) -> Iterator[str]:
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse",
             {"x-goog-api-key": key},
             {
-                "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"maxOutputTokens": 1500},
+                "generationConfig": {"maxOutputTokens": max_tokens},
             },
         )
         with resp:
@@ -210,3 +210,67 @@ def stream_briefing(country: str, news: dict, econ: dict) -> Iterator[str]:
                     for part in (cand.get("content") or {}).get("parts", []):
                         if part.get("text"):
                             yield part["text"]
+
+
+def complete(system: str, prompt: str, max_tokens: int = 200) -> str:
+    """One non-streaming completion. Used to pick a place out of a question."""
+    config = provider()
+    if not config:
+        raise AIError("no_key")
+    name, model, key = config
+
+    if name == "anthropic":
+        resp = _post_stream(
+            "https://api.anthropic.com/v1/messages",
+            {"x-api-key": key, "anthropic-version": "2023-06-01"},
+            {
+                "model": model,
+                "max_tokens": max_tokens,
+                "system": system,
+                "messages": [{"role": "user", "content": prompt}],
+            },
+        )
+        with resp:
+            data = json.load(resp)
+        return "".join(part.get("text", "") for part in data.get("content") or [])
+
+    if name == "openai":
+        resp = _post_stream(
+            "https://api.openai.com/v1/chat/completions",
+            {"Authorization": f"Bearer {key}"},
+            {
+                "model": model,
+                "reasoning_effort": "low",
+                "max_completion_tokens": max(max_tokens, 800),
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+            },
+        )
+        with resp:
+            data = json.load(resp)
+        return (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+
+    resp = _post_stream(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        {"x-goog-api-key": key},
+        {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": max_tokens},
+        },
+    )
+    with resp:
+        data = json.load(resp)
+    texts = []
+    for cand in data.get("candidates") or []:
+        for part in (cand.get("content") or {}).get("parts") or []:
+            if part.get("text"):
+                texts.append(part["text"])
+    return "".join(texts)
+
+
+def stream_briefing(country: str, news: dict, econ: dict) -> Iterator[str]:
+    """Yield the briefing text chunk by chunk."""
+    return stream_text(SYSTEM_PROMPT, build_prompt(country, news, econ), 700)

@@ -46,8 +46,9 @@ Keys stay on the server; the browser only talks to `/api/...`.
   story arrives, its country gets one brief pulse and the headline pops up in a
   red bubble.
 - **Zoom from planet to street**: the map is MapLibre GL in globe mode over
-  OpenStreetMap vector tiles. Roads appear around zoom 5, street names and 3D
-  buildings from zoom 13, house numbers from zoom 17.
+  OpenStreetMap vector tiles. Roads appear around zoom 5. From about zoom 15
+  the drawing gives way to an aerial photo of the real streets and buildings,
+  with street names and house numbers still on top.
 - **Central banks**: 185 central banks pinned at their headquarters (153 at the
   exact building, the rest at city level), each marked with a bank badge so it
   stands apart from city labels. Banks with rate data get a cream badge and a
@@ -72,6 +73,15 @@ Keys stay on the server; the browser only talks to `/api/...`.
     faded by age. Click one for the USGS page.
   - *News ripples* and *Central banks* can be hidden too.
 - **Live wire** (bottom left, collapsible): the 5 newest headlines, newest first.
+- **Ask** (bottom center, drag the handle to move it): a question such as
+  "Should I go to Eaton Centre right now?" flies to that place, turns traffic
+  on, and answers from the live road speed, nearby incidents, and the weather.
+  Press Area and drag a rectangle on the map to ask about that patch instead.
+  With an AI key in `.env` the answer is a short recommendation. Without one,
+  you still get the live numbers.
+- **Search**: a country frames the whole country. A city flies straight to that
+  city. An address, such as "1600 Pennsylvania Avenue", flies down to the
+  building. A city or address also opens that country's panel.
 - **Country panel**: click a country, search for it, or zoom in close and it
   opens automatically.
   - *AI briefing*: a short summary of what's going on, streamed in as it's
@@ -84,7 +94,7 @@ Keys stay on the server; the browser only talks to `/api/...`.
     IMF World Economic Outlook, which includes current-year estimates. Countries
     the IMF doesn't cover fall back to the World Bank.
   - *Central bank*: policy rate, the last move (size, date, previous level), a
-    3-year history, and a button that flies to the bank's building in 3D.
+    3-year history, and a button that flies to the bank's building.
   - *Connections*: countries mentioned alongside this one in this week's
     headlines, drawn as thin static arcs weighted by frequency. Hover a
     connection (in the panel or on the globe) to highlight it in red.
@@ -100,7 +110,10 @@ Keys stay on the server; the browser only talks to `/api/...`.
 | Policy rates | BIS central bank policy rates (`WS_CBPOL`, daily, ~39 rate areas) |
 | Central bank locations | Wikidata (`P1304` central bank, HQ coordinates) |
 | Basemap | OpenStreetMap via OpenFreeMap tiles (no API key) |
+| Neighborhood aerial photos | Esri World Imagery, faded in only at street scale |
 | Country shapes for tint and selection | Natural Earth 1:110m |
+| City search | Open-Meteo geocoding (GeoNames, no key) |
+| Address search | Photon, from OpenStreetMap (no key) |
 | Traffic flow and incidents | TomTom Orbis Traffic vector tiles (key) |
 | Flights | adsb.lol (ODbL, no key) |
 | Ships | aisstream.io AIS WebSocket (key) |
@@ -117,7 +130,7 @@ python scripts/build_central_banks.py
 ## How it's built
 
 ```
-server.py                      stdlib HTTP server: static files + /api/live, /api/news, /api/econ, /api/rates, /api/summary
+server.py                      stdlib HTTP server: static files + /api/live, /api/news, /api/econ, /api/rates, /api/summary, /api/places, /api/addresses, /api/ask
 live_layers.py                 traffic tile proxy, flights, quakes, and a background AIS ship tracker (stdlib WebSocket client)
 ai.py                          prompt + streaming clients for Anthropic, OpenAI and Gemini
 scripts/build_central_banks.py builds public/data/central_banks.json from Wikidata

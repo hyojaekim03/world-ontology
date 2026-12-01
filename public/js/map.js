@@ -24,11 +24,20 @@ const STYLE = {
   glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
   sources: {
     omt: { type: "vector", url: "https://tiles.openfreemap.org/planet" },
+    // Aerial photos stay off the globe. At street scale they replace the drawn
+    // map, so the real buildings and ground show instead of gray blocks.
+    imagery: {
+      type: "raster",
+      tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: 'Imagery © <a href="https://www.esri.com" target="_blank">Esri</a>',
+    },
   },
   sky: {
     "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.55, 4, 0.35, 7, 0],
   },
-  light: { anchor: "viewport", color: "#ffffff", intensity: 0.35, position: [1.4, 210, 35] },
+  light: { anchor: "viewport", color: "#f3eee4", intensity: 0.65, position: [1.15, 200, 42] },
   layers: [
     { id: "land", type: "background", paint: { "background-color": "#0d0d0d" } },
     // Our own country polygons drive hover, selection and news tint. They sit
@@ -68,6 +77,17 @@ const STYLE = {
       paint: { "line-color": "#050505", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 0.5, 16, 3] },
     },
     {
+      id: "imagery", type: "raster", source: "imagery", minzoom: 13,
+      paint: {
+        "raster-opacity": ["interpolate", ["linear"], ["zoom"], 13.8, 0, 15.6, 1],
+        "raster-saturation": -0.08,
+        "raster-brightness-min": 0,
+        "raster-brightness-max": 1,
+        "raster-contrast": 0.05,
+        "raster-fade-duration": 250,
+      },
+    },
+    {
       id: "admin-1", type: "line", source: "omt", "source-layer": "boundary", minzoom: 4,
       filter: ["all", ["==", ["get", "admin_level"], 4], ["!=", ["get", "maritime"], 1]],
       paint: { "line-color": "#2a2a2a", "line-dasharray": [3, 2], "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.4, 10, 1] },
@@ -86,7 +106,8 @@ const STYLE = {
       filter: ["in", roadClass, ["literal", ["tertiary", "minor", "service", "track", "path", "pedestrian"]]],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": ["match", roadClass, ["path", "track", "pedestrian"], "#1d1c19", "#272521"],
+        "line-color": ["match", roadClass, ["path", "track", "pedestrian"], "#3a3833", "#4a4741"],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 14, 1, 16, 0.15],
         "line-width": ["interpolate", ["exponential", 1.6], ["zoom"], 12, ["match", roadClass, "tertiary", 1, 0.4], 18, ["match", roadClass, "tertiary", 12, ["path", "track", "pedestrian"], 2, 7]],
       },
     },
@@ -95,7 +116,8 @@ const STYLE = {
       filter: ["in", roadClass, ["literal", ["motorway", "trunk", "primary", "secondary"]]],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": ["match", roadClass, ["motorway", "trunk"], "#4a4741", "#36342f"],
+        "line-color": ["match", roadClass, ["motorway", "trunk"], "#6a655c", "#524e47"],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 14, 1, 16, 0.2],
         "line-width": ["interpolate", ["exponential", 1.6], ["zoom"],
           5, ["match", roadClass, ["motorway", "trunk"], 0.5, 0.2],
           12, ["match", roadClass, ["motorway", "trunk"], 2.5, 1.6],
@@ -105,15 +127,11 @@ const STYLE = {
     {
       id: "rail", type: "line", source: "omt", "source-layer": "transportation", minzoom: 11,
       filter: ["==", roadClass, "rail"],
-      paint: { "line-color": "#2c2b28", "line-dasharray": [2, 2], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 0.5, 18, 2] },
-    },
-    {
-      id: "buildings", type: "fill-extrusion", source: "omt", "source-layer": "building", minzoom: 13,
       paint: {
-        "fill-extrusion-color": ["interpolate", ["linear"], ["coalesce", ["get", "render_height"], 5], 0, "#1a1917", 60, "#24221f", 200, "#2e2b27"],
-        "fill-extrusion-height": ["interpolate", ["linear"], ["zoom"], 13, 0, 14.5, ["coalesce", ["get", "render_height"], 5]],
-        "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
-        "fill-extrusion-opacity": 0.92,
+        "line-color": "#2c2b28",
+        "line-dasharray": [2, 2],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 14, 1, 16, 0.15],
+        "line-width": ["interpolate", ["linear"], ["zoom"], 11, 0.5, 18, 2],
       },
     },
     {
@@ -141,12 +159,12 @@ const STYLE = {
         "text-font": ["Noto Sans Regular"],
         "text-size": ["interpolate", ["linear"], ["zoom"], 14, 9, 18, 13],
       },
-      paint: { "text-color": LABEL_MUTED, "text-halo-color": HALO, "text-halo-width": 1.2 },
+      paint: { "text-color": "#c4bfb4", "text-halo-color": HALO, "text-halo-width": 1.3 },
     },
     {
       id: "house-numbers", type: "symbol", source: "omt", "source-layer": "housenumber", minzoom: 17,
       layout: { "text-field": ["get", "housenumber"], "text-font": ["Noto Sans Regular"], "text-size": 10 },
-      paint: { "text-color": "#77736a", "text-halo-color": HALO, "text-halo-width": 1 },
+      paint: { "text-color": "#e4dfd4", "text-halo-color": HALO, "text-halo-width": 1.2 },
     },
     {
       id: "places-minor", type: "symbol", source: "omt", "source-layer": "place", minzoom: 10,
@@ -371,7 +389,13 @@ export function createWorldMap(container, handlers) {
   // Not movestart: the idle spin jumps the camera every frame.
   for (const ev of ["mouseout", "click", "dragstart", "zoomstart"]) map.on(ev, () => tip.classList.remove("on"));
 
+  let swallowClick = false;
   map.on("click", (e) => {
+    // A just-finished area drag should not also select the country under the cursor.
+    if (swallowClick) {
+      swallowClick = false;
+      return;
+    }
     const bank = map.queryRenderedFeatures(e.point, { layers: ["banks", "banks-label"] })[0];
     if (bank) return handlers.onBankClick?.(bank.properties);
     const extra = pickExtra(e.point);
@@ -436,9 +460,10 @@ export function createWorldMap(container, handlers) {
     },
     stopSpin: pause,
 
-    setPadding(p) {
+    setPadding(p, { animate = true } = {}) {
       padding = { ...padding, ...p };
-      map.easeTo({ padding, duration: 450 });
+      if (animate) map.easeTo({ padding, duration: 450 });
+      else map.setPadding(padding);
     },
 
     setCountries(features) {
@@ -457,8 +482,25 @@ export function createWorldMap(container, handlers) {
       map.fitBounds(bounds, { padding: { top: 70, bottom: 70, left: 70, right: 70 + padding.right }, maxZoom: 5, duration: 1500, pitch: 0, bearing: 0 });
     },
 
+    swallowNextClick() {
+      swallowClick = true;
+    },
+
+    // City scale stays flat. An address tilts so the building reads in 3D.
+    flyToCity(lng, lat, zoom = 11.5, pitch = 0) {
+      map.flyTo({
+        center: [lng, lat],
+        zoom,
+        pitch,
+        bearing: pitch ? -18 : 0,
+        duration: pitch ? 3000 : 2400,
+        essential: true,
+        padding: { top: 70, bottom: 70, left: 70, right: 70 + padding.right },
+      });
+    },
+
     flyToBuilding(lng, lat) {
-      map.flyTo({ center: [lng, lat], zoom: 16.6, pitch: 58, bearing: -18, duration: 3800, essential: true });
+      map.flyTo({ center: [lng, lat], zoom: 17, pitch: 0, bearing: 0, duration: 3200, essential: true });
     },
 
     zoomOut() {

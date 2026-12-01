@@ -25,8 +25,8 @@
   </header>
 
   <div class="search">
-    <input id="search" type="search" list="country-list" placeholder="Search a country" autocomplete="off" />
-    <datalist id="country-list"></datalist>
+    <input id="search" type="search" placeholder="Search a country, city, or address" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" />
+    <ul id="search-results" class="search-results" role="listbox" hidden></ul>
   </div>
 
   <section class="wire" id="wire" aria-label="Live news wire">
@@ -39,6 +39,17 @@
     </div>
     <ol id="wire-list"></ol>
   </section>
+
+  <form class="ask" id="ask">
+    <div class="ask-log" id="ask-log" hidden></div>
+    <div class="ask-row">
+      <button type="button" class="ask-grip" aria-label="Move ask box" title="Drag to move">⠿</button>
+      <button type="button" class="ask-area" id="ask-area" aria-pressed="false" title="Drag a rectangle on the map, then ask about it">Area</button>
+      <span class="ask-chip" id="ask-chip" hidden>Area <button type="button" id="ask-clear" aria-label="Clear the selected area">×</button></span>
+      <input id="ask-input" type="text" placeholder="Ask about a place — traffic, weather, whether to go" autocomplete="off" maxlength="400" />
+      <button type="submit">Ask</button>
+    </div>
+  </form>
 
   <div class="layers" id="layers"></div>
 
